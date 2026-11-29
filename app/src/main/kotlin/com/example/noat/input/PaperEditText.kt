@@ -50,7 +50,7 @@ class PaperEditText @JvmOverloads constructor(
         // Visually unobtrusive but valid for IME
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         setTextColor(android.graphics.Color.TRANSPARENT)
-        cursorVisible = false
+        isCursorVisible = false
         visibility = VISIBLE
     }
 

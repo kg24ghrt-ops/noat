@@ -134,7 +134,7 @@ class EditorSnapshotPublisher(
 
     /** Actually publishes snapshot to native via JNI. */
     private fun doPublish(snapshot: EditorSnapshot) {
-        if (!snapshot.isValid) {
+        if (!snapshot.isValid()) {
             Log.w("NOAT/Input", "Invalid snapshot, skipping: $snapshot")
             return
         }
