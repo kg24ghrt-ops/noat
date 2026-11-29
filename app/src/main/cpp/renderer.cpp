@@ -1063,6 +1063,8 @@ uint32_t AppRenderer::textCursor() const { return m_document.cursor(); }
 float AppRenderer::textCursorX() const { return m_document.cursor_x(); }
 float AppRenderer::textCursorY() const { return m_document.cursor_y(); }
 uint32_t AppRenderer::textCursorLine() const { return m_document.cursor_line(); }
+std::string AppRenderer::textGetDocument() const { return m_document.utf8(); }
+uint32_t AppRenderer::textGetCursorCluster() const { return m_document.cursor(); }
 
 void AppRenderer::setDeformParams(const DeformParams& p) { m_deform = p; }
 

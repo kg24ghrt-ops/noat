@@ -60,6 +60,9 @@ REQUIRED_JNI_EXPORTS=(
   "Java_com_example_noat_PaperLib_paperTextGetCursorLine"
   "Java_com_example_noat_PaperLib_paperTextSetComposing"
   "Java_com_example_noat_PaperLib_paperTextClearComposing"
+  "Java_com_example_noat_PaperLib_paperTextGetDocument"
+  "Java_com_example_noat_PaperLib_paperTextGetCursorCluster"
+  "Java_com_example_noat_PaperLib_paperTextDeleteForward"
 )
 
 # Metadata output.

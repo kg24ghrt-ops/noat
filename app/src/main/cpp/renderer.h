@@ -67,6 +67,10 @@ public:
     float textCursorX() const;
     float textCursorY() const;
     uint32_t textCursorLine() const;
+    // Get full document text as UTF-8.
+    std::string textGetDocument() const;
+    // Get cursor position as cluster index.
+    uint32_t textGetCursorCluster() const;
 
     // ---- Text (handwriting) GPU support ----
     // A positioned, cluster-aware glyph instance ready for the SDF atlas.

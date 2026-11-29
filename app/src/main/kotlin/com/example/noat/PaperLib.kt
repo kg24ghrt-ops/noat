@@ -74,6 +74,10 @@ class PaperLib {
     external fun paperTextGetCursorLine(): Int
     external fun paperTextSetComposing(text: String): Unit
     external fun paperTextClearComposing(): Unit
+    // Additional methods for full synchronization
+    external fun paperTextGetDocument(): String
+    external fun paperTextGetCursorCluster(): Int
+    external fun paperTextDeleteForward(): Unit
 
     companion object {
         init {

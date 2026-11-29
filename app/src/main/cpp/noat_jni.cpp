@@ -477,4 +477,21 @@ Java_com_example_noat_PaperLib_paperTextClearComposing(JNIEnv*, jobject) {
     renderer().textClearComposing();
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_example_noat_PaperLib_paperTextGetDocument(JNIEnv* env, jobject) {
+    auto& r = renderer();
+    std::string doc = r.textGetDocument();
+    return env->NewStringUTF(doc.c_str());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_noat_PaperLib_paperTextGetCursorCluster(JNIEnv*, jobject) {
+    return static_cast<jint>(renderer().textGetCursorCluster());
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_noat_PaperLib_paperTextDeleteForward(JNIEnv*, jobject) {
+    renderer().textDeleteForward();
+}
+
 } // extern "C"
