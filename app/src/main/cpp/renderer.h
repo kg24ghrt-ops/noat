@@ -214,6 +214,13 @@ private:
     VkSemaphore m_renderFinishedSemaphore{VK_NULL_HANDLE};
     VkFence m_inFlightFence{VK_NULL_HANDLE};
 
+    // Paper dimensions for text layout.
+    float m_paper_width_mm = 210.0f;
+    float m_paper_height_mm = 297.0f;
+    float m_rule_gap_mm = 7.1f;
+    float m_rule_top_mm = 25.4f;
+    float m_margin_x_mm = 31.75f;
+
     uint32_t m_width{0};
     uint32_t m_height{0};
     bool m_surfaceCreated{false};
