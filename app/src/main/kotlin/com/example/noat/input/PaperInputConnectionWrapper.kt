@@ -7,9 +7,6 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
-import android.view.inputmethod.TextAttribute
-import android.view.inputmethod.ExtractedTextRequest
-import android.view.inputmethod.ExtractedText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,14 +51,6 @@ class PaperInputConnectionWrapper(
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val result = super.setComposingText(text, newCursorPosition)
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
-        }
-        return result
-    }
-
-    override fun setComposingText(text: CharSequence?, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
-        val result = super.setComposingText(text, newCursorPosition, textAttribute)
         if (result && editable != null) {
             publisher.onTextChanged(editable!!)
         }
@@ -141,9 +130,5 @@ class PaperInputConnectionWrapper(
 
     override fun getSelectedText(flags: Int): CharSequence? {
         return super.getSelectedText(flags)
-    }
-
-    override fun getExtractedText(request: ExtractedTextRequest, flags: Int): ExtractedText? {
-        return super.getExtractedText(request, flags)
     }
 }

@@ -50,6 +50,9 @@ data class EditorSnapshot(
     val selectionEnd: Int
         get() = max(selectionStartUtf16, selectionEndUtf16)
 
+    /** Force recompilation marker. */
+    val recompilationMarker: Int = 2
+
     /** Validates that all offsets are within bounds. */
     fun isValid(): Boolean {
         val len = text.length
