@@ -83,7 +83,7 @@ class EditorSnapshotPublisher(
     /** Updates internal state from Editable. */
     private fun updateFromEditable(editable: Editable) {
         currentText = editable.toString()
-        updateSelectionFromEditable(editable, editable.selectionStart, editable.selectionEnd)
+        updateSelectionFromEditable(editable, editable.getSelectionStart(), editable.getSelectionEnd())
         updateComposingFromEditable(editable)
     }
 
