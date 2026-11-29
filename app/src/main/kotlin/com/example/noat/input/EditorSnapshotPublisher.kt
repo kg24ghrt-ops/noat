@@ -2,7 +2,7 @@ package com.example.noat.input
 
 import android.text.Editable
 import android.text.Spannable
-import android.text.style.CompositionSpan
+import android.text.style.SuggestionSpan
 import android.util.Log
 import com.example.noat.PaperLib
 import kotlinx.coroutines.CoroutineScope
@@ -93,9 +93,11 @@ class EditorSnapshotPublisher(
         currentSelectionEnd = selEnd.coerceIn(0, editable.length)
     }
 
-    /** Updates composing region from CompositionSpan. */
+    /** Updates composing region from spans indicating composing text. */
     private fun updateComposingFromEditable(editable: Editable) {
-        val spans = editable.getSpans(0, editable.length, CompositionSpan::class.java)
+        // Check for spans that indicate composing text
+        // SuggestionSpan is commonly used for composing text
+        val spans = editable.getSpans(0, editable.length, SuggestionSpan::class.java)
         if (spans.isNotEmpty()) {
             // Use the first composing span
             val span = spans[0]

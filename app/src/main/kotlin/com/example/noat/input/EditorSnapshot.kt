@@ -51,7 +51,7 @@ data class EditorSnapshot(
         get() = max(selectionStartUtf16, selectionEndUtf16)
 
     /** Validates that all offsets are within bounds. */
-    fun isValid: Boolean {
+    fun isValid(): Boolean {
         val len = text.length
         return selectionStartUtf16 in 0..len &&
                selectionEndUtf16 in 0..len &&
