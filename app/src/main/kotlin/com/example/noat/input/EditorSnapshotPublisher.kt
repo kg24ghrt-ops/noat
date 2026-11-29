@@ -151,7 +151,7 @@ class EditorSnapshotPublisher(
                 )
                 if (success) {
                     snapshotFlow.tryEmit(snapshot)
-                    Log.d("NOAT/Input", "Published snapshot rev=${snapshot.revision} len=${snapshot.text.length} sel=${snapshot.selectionStart}-${snapshot.selectionEnd} comp=${snapshot.composingStartUtf16}-${snapshot.composingEndUtf16}")
+                    Log.d("NOAT/Input", "Published snapshot rev=${snapshot.revision} len=${snapshot.text.length} sel=${snapshot.selectionStartUtf16}-${snapshot.selectionEndUtf16} comp=${snapshot.composingStartUtf16}-${snapshot.composingEndUtf16}")
                 } else {
                     Log.w("NOAT/Input", "Native rejected snapshot rev=${snapshot.revision}")
                 }
