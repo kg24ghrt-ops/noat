@@ -72,6 +72,16 @@ public:
     // Get cursor position as cluster index.
     uint32_t textGetCursorCluster() const;
 
+    // ---- Text editing: Snapshot-based API (primary) ----
+    // Sets complete editor state from Android snapshot.
+    // All offsets are UTF-16 code units. Returns true on success.
+    bool textSetEditorSnapshot(
+        const char* utf8_text, uint32_t utf8_byte_length,
+        int32_t selection_start_utf16, int32_t selection_end_utf16,
+        int32_t composing_start_utf16, int32_t composing_end_utf16,
+        uint64_t revision
+    );
+
     // ---- Text (handwriting) GPU support ----
     // A positioned, cluster-aware glyph instance ready for the SDF atlas.
     struct GlyphInstance {

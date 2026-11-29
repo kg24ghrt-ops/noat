@@ -189,6 +189,7 @@ jobs:
             "Java_com_example_noat_PaperLib_paperTextGetDocument"
             "Java_com_example_noat_PaperLib_paperTextGetCursorCluster"
             "Java_com_example_noat_PaperLib_paperTextDeleteForward"
+            "Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot"
           )
           for so in app/src/main/jniLibs/*/libpaper-engine.so; do
             echo "=== Checking $so ==="
@@ -254,6 +255,7 @@ jobs:
             "Java_com_example_noat_PaperLib_paperTextGetDocument"
             "Java_com_example_noat_PaperLib_paperTextGetCursorCluster"
             "Java_com_example_noat_PaperLib_paperTextDeleteForward"
+            "Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot"
           )
           DYN_SYMS="$("$LLVM_NM" --dynamic --defined-only /tmp/apk-verify/lib/arm64-v8a/libpaper-engine.so | grep "Java_com_example_noat_PaperLib_" || true)"
           echo "$DYN_SYMS" | sed 's/^/  /'

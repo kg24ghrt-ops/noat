@@ -116,6 +116,7 @@ public:
     // Committed vs composing text: composing text is NOT deformed.
     void set_composing(const char* utf8, uint32_t byte_length);
     void clear_composing();
+    void set_composing_range(uint32_t start_byte, uint32_t end_byte);
     const std::string& composing() const { return m_composing; }
     bool has_composing() const { return !m_composing.empty(); }
 

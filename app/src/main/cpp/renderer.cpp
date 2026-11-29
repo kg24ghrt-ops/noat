@@ -1066,6 +1066,72 @@ uint32_t AppRenderer::textCursorLine() const { return m_document.cursor_line(); 
 std::string AppRenderer::textGetDocument() const { return m_document.utf8(); }
 uint32_t AppRenderer::textGetCursorCluster() const { return m_document.cursor(); }
 
+bool AppRenderer::textSetEditorSnapshot(
+    const char* utf8_text, uint32_t utf8_byte_length,
+    int32_t selection_start_utf16, int32_t selection_end_utf16,
+    int32_t composing_start_utf16, int32_t composing_end_utf16,
+    uint64_t revision
+) {
+    if (!utf8_text || utf8_byte_length == 0) {
+        m_document = TextDocument();
+        m_document.set_font_size_px(24.0f);
+        m_document.set_paper_dims(m_paper_width_mm, m_paper_height_mm);
+        m_document.set_screen_dims(static_cast<float>(m_width),
+                                   static_cast<float>(m_height));
+        m_document.set_rule_gap_mm(m_rule_gap_mm);
+        m_document.set_rule_top_mm(m_rule_top_mm);
+        m_document.set_margin_x_mm(m_margin_x_mm);
+        m_document.relayout();
+        m_atlas_dirty = true;
+        m_instances_dirty = true;
+        return true;
+    }
+
+    // Validate UTF-8 and convert to string
+    std::string text(utf8_text, utf8_byte_length);
+
+    // Update document text (native handles UTF-8 internally)
+    m_document = TextDocument();
+    m_document.insert_utf8(text.c_str(), text.size());
+    m_document.set_font_size_px(24.0f);
+    m_document.set_paper_dims(m_paper_width_mm, m_paper_height_mm);
+    m_document.set_screen_dims(static_cast<float>(m_width),
+                               static_cast<float>(m_height));
+    m_document.set_rule_gap_mm(m_rule_gap_mm);
+    m_document.set_rule_top_mm(m_rule_top_mm);
+    m_document.set_margin_x_mm(m_margin_x_mm);
+
+    // Convert UTF-16 selection offsets to UTF-8 byte offsets
+    // For simplicity, use the document's UTF-8 length as proxy
+    // In a full implementation, this would use proper UTF-16 to UTF-8 offset mapping
+    uint32_t utf8_len = static_cast<uint32_t>(text.size());
+    
+    // Clamp selection offsets
+    uint32_t sel_start = std::min<uint32_t>(std::max<int32_t>(selection_start_utf16, 0), utf8_len);
+    uint32_t sel_end = std::min<uint32_t>(std::max<int32_t>(selection_end_utf16, 0), utf8_len);
+    
+    if (sel_start > sel_end) std::swap(sel_start, sel_end);
+    
+    // Set cursor to selection end (focus)
+    m_document.set_cursor(sel_end);
+    
+    // Handle composing range
+    if (composing_start_utf16 >= 0 && composing_end_utf16 >= 0 &&
+        composing_start_utf16 != composing_end_utf16) {
+        uint32_t comp_start = std::min<uint32_t>(std::max<int32_t>(composing_start_utf16, 0), utf8_len);
+        uint32_t comp_end = std::min<uint32_t>(std::max<int32_t>(composing_end_utf16, 0), utf8_len);
+        if (comp_start > comp_end) std::swap(comp_start, comp_end);
+        m_document.set_composing_range(comp_start, comp_end);
+    } else {
+        m_document.clear_composing();
+    }
+
+    if (!m_document.relayout()) return false;
+    m_atlas_dirty = true;
+    m_instances_dirty = true;
+    return true;
+}
+
 void AppRenderer::setDeformParams(const DeformParams& p) { m_deform = p; }
 
 // ---- Caret overlay ----

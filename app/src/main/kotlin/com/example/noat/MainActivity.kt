@@ -2,51 +2,28 @@ package com.example.noat
 
 import android.content.Context
 import android.os.Bundle
-import android.text.Editable
-import android.text.InputType
-import android.text.TextWatcher
 import android.util.Log
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewTreeObserver
-import android.view.inputmethod.BaseInputConnection
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Button
-import android.widget.EditText
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import com.example.noat.R
+import com.example.noat.input.EditorSnapshotPublisher
+import com.example.noat.input.PaperEditText
+import com.example.noat.nativeapi.PaperLib
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.text.Regex
-
-// Custom EditText that provides our custom InputConnection.
-class PaperEditText @JvmOverloads constructor(
-    context: Context,
-    attrs: android.util.AttributeSet? = null,
-    defStyleAttr: Int = android.R.attr.editTextStyle
-) : EditText(context, attrs, defStyleAttr) {
-
-    private var customInputConnection: InputConnection? = null
-
-    fun setCustomInputConnection(connection: InputConnection?) {
-        customInputConnection = connection
-    }
-
-    override fun onCreateInputConnection(editorInfo: EditorInfo): InputConnection {
-        return customInputConnection ?: super.onCreateInputConnection(editorInfo)
-    }
-}
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -64,13 +41,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var imeRequested = false
     private var viewAttached = false
 
-    // Document state (mirrors the C++ TextDocument).
-    private var documentText = ""
-    private var documentCursor = 0
-    private var documentSelectionStart = 0
-    private var documentSelectionEnd = 0
+    // Snapshot publisher
+    private lateinit var snapshotPublisher: EditorSnapshotPublisher
+    private val scope = CoroutineScope(Dispatchers.IO)
 
-    // Shaped run results.
+    // Shaped run results (from native)
     private var shapedGlyphCount = 0
     private var shapedClusterCount = 0
     private var shapedGlyphIds = IntArray(0)
@@ -127,22 +102,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         imeInput = findViewById(R.id.ime_input)
         imeInput.isFocusable = true
         imeInput.isFocusableInTouchMode = true
-        imeInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
-        imeInput.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-        
-        // Set custom InputConnection that forwards to native
-        val customInputConnection = PaperInputConnection(imeInput, false)
-        imeInput.setCustomInputConnection(customInputConnection)
-        
-        imeInput.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE ||
-                actionId == EditorInfo.IME_ACTION_NEXT ||
-                actionId == EditorInfo.IME_ACTION_UNSPECIFIED
-            ) {
-                commitEnter()
-                true
-            } else false
-        }
+        imeInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
+        imeInput.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+
+        // Initialize snapshot publisher
+        snapshotPublisher = EditorSnapshotPublisher(paperLib, scope)
+        imeInput.setSnapshotPublisher(snapshotPublisher, scope)
 
         // Observe IME visibility via window insets
         ViewCompat.setOnApplyWindowInsetsListener(imeInput) { _, windowInsets ->
@@ -172,22 +140,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         imeInput.setOnFocusChangeListener { _, hasFocus ->
             logIme("IME input focus changed: hasFocus=$hasFocus")
         }
-
-        // TextWatcher that handles all editing operations via native
-        imeInput.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (s == null) return
-                val newText = s.toString()
-                if (newText != documentText) {
-                    // Delegate to native for proper UTF-8/grapheme handling
-                    syncFromEditText(newText, start, before, count)
-                }
-            }
-
-            override fun afterTextChanged(s: Editable?) {}
-        })
 
         paperLib.paperSetAssetManager(assets)
         paperLib.paperSetSize(DefaultPaperSizeId)
@@ -233,15 +185,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun showIme() {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
         val focused = imeInput.requestFocus()
-        val shown = imm.showSoftInput(imeInput, InputMethodManager.SHOW_IMPLICIT)
+        val shown = imm.showSoftInput(imeInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
         imeRequested = true
         logIme("showSoftInput: focused=$focused, shown=$shown")
     }
 
     private fun hideIme() {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
         imm.hideSoftInputFromWindow(imeInput.windowToken, 0)
         imeRequested = false
         logIme("hideSoftInput")
@@ -258,69 +210,21 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun syncFromEditText(newText: String, start: Int, before: Int, count: Int) {
-        // Determine what changed and delegate to native
-        if (count > before) {
-            // Insertion
-            val inserted = newText.substring(start, start + count)
-            paperLib.paperTextInsert(inserted)
-        } else if (before > count) {
-            // Deletion (backspace or selection delete)
-            val deletedCount = before - count
-            repeat(deletedCount) {
-                paperLib.paperTextBackspace()
-            }
-        }
-        // Sync cursor from native after edit
-        syncFromNative()
-        needsReshape = true
-    }
-
-    private fun syncFromNative() {
-        documentText = paperLib.paperTextGetDocument()
-        documentCursor = paperLib.paperTextGetCursorCluster()
-        // Update EditText to match native state without triggering TextWatcher
-        if (imeInput.text.toString() != documentText) {
-            imeInput.removeTextChangedListener(imeInput.tag as TextWatcher? ?: return)
-            imeInput.setText(documentText)
-            imeInput.setSelection(documentCursor.coerceIn(0, documentText.length))
-            imeInput.addTextChangedListener(imeInput.tag as TextWatcher? ?: return)
-        }
-    }
-
-    private fun commitEnter() {
-        paperLib.paperTextEnter()
-        syncFromNative()
-        needsReshape = true
-    }
-
-    private fun commitBackspace() {
-        if (documentCursor == 0) return
-        paperLib.paperTextBackspace()
-        syncFromNative()
-        needsReshape = true
-    }
-
     private fun performReshapeIfNeeded() {
         if (!needsReshape) return
         needsReshape = false
 
-        val useMyanmar = documentText.any { it.code > 0x7F }
-        val fontName = if (useMyanmar) "fonts/NotoSansMyanmar-VF.ttf" else "fonts/PatrickHand-Regular.ttf"
-        val script = if (useMyanmar) "Mymr" else "latn"
-        val language = if (useMyanmar) "my" else "en"
-
-        val json = paperLib.paperShapeText(fontName, documentText, 24.0f, "ltr", script, language)
+        val json = paperLib.paperShapeText("auto", 24.0f, "ltr", "auto", "auto")
         parseShapedRun(json)
 
-        buildGpuInstances(useMyanmar)
+        buildGpuInstances()
 
         val glyphIds = shapedGlyphIds.distinct().toIntArray()
         if (glyphIds.isNotEmpty()) {
-            val atlasJson = paperLib.paperTextPrepareAtlas(glyphIds, 24.0f, 4, fontName)
+            val atlasJson = paperLib.paperTextPrepareAtlas(glyphIds, 24.0f, 4, "auto")
             parseAtlasMeta(atlasJson)
             // Rebuild instances with atlas rects now that we have them.
-            buildGpuInstances(useMyanmar)
+            buildGpuInstances()
         }
 
         paperLib.paperTextUploadInstances(gpuInstances, gpuInstanceCount)
@@ -328,9 +232,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun parseShapedRun(json: String) {
-        val gcMatch = Regex("""\"glyph_count\":(\d+)""").find(json)
+        val gcMatch = kotlin.text.Regex("""\"glyph_count\":(\d+)""").find(json)
         shapedGlyphCount = if (gcMatch != null) gcMatch.groupValues[1].toInt() else 0
-        val ccMatch = Regex("""\"cluster_count\":(\d+)""").find(json)
+        val ccMatch = kotlin.text.Regex("""\"cluster_count\":(\d+)""").find(json)
         shapedClusterCount = if (ccMatch != null) ccMatch.groupValues[1].toInt() else 0
 
         shapedGlyphIds = IntArray(shapedGlyphCount)
@@ -339,7 +243,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         shapedXAdvance = FloatArray(shapedGlyphCount)
         shapedClusterIds = IntArray(shapedGlyphCount)
 
-        val instanceRegex = Regex("""\{"gid":(\d+),"x":([-\d.]+),"y":([-\d.]+),"xa":([-\d.]+),"ya":([-\d.]+),"xo":([-\d.]+),"yo":([-\d.]+),"cluster":(\d+)\}""")
+        val instanceRegex = kotlin.text.Regex("""\{"gid":(\d+),"x":([-\d.]+),"y":([-\d.]+),"xa":([-\d.]+),"ya":([-\d.]+),"xo":([-\d.]+),"yo":([-\d.]+),"cluster":(\d+)\}""")
         var idx = 0
         for (match in instanceRegex.findAll(json)) {
             if (idx >= shapedGlyphCount) break
@@ -358,12 +262,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     )
 
     private fun parseAtlasMeta(json: String) {
-        val wMatch = Regex("""\"width\":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val hMatch = Regex("""\"height\":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val wMatch = kotlin.text.Regex("""\"width\":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val hMatch = kotlin.text.Regex("""\"height\":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         atlasWidth = wMatch
         atlasHeight = hMatch
         atlasGlyphs = mutableListOf()
-        val glyphRegex = Regex("""\{"gid":(\d+),"x":(\d+),"y":(\d+),"w":(\d+),"h":(\d+),"advance_x":([-\d.]+),"bearing_x":([-\d.]+)\}""")
+        val glyphRegex = kotlin.text.Regex("""\{"gid":(\d+),"x":(\d+),"y":(\d+),"w":(\d+),"h":(\d+),"advance_x":([-\d.]+),"bearing_x":([-\d.]+)\}""")
         for (match in glyphRegex.findAll(json)) {
             atlasGlyphs = atlasGlyphs + AtlasGlyphEntry(
                 match.groupValues[1].toInt(),
@@ -377,7 +281,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun buildGpuInstances(useMyanmar: Boolean) {
+    private fun buildGpuInstances() {
         val mmToPxX = resources.displayMetrics.widthPixels.toFloat() / 210f
         val mmToPxY = resources.displayMetrics.heightPixels.toFloat() / 297f
         val ruleGapPx = 7.1f * mmToPxY
@@ -505,141 +409,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun logIme(msg: String) {
         Log.d("NOAT/IME", msg)
-    }
-
-    // Custom InputConnection that forwards all text changes to native.
-    inner class PaperInputConnection(private val targetView: View, private val fullEditor: Boolean) : BaseInputConnection(targetView, fullEditor) {
-
-        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            if (text == null) return false
-            val str = text.toString()
-            logIme("commitText: '$str', cursor=$newCursorPosition")
-            
-            // Forward to native.
-            paperLib.paperTextInsert(str)
-            
-            // Sync Kotlin state from native.
-            syncFromNative()
-            needsReshape = true
-            return true
-        }
-
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-            logIme("deleteSurroundingText: before=$beforeLength, after=$afterLength")
-            if (beforeLength > 0) {
-                repeat(beforeLength) { paperLib.paperTextBackspace() }
-            }
-            if (afterLength > 0) {
-                repeat(afterLength) { paperLib.paperTextDeleteForward() }
-            }
-            syncFromNative()
-            needsReshape = true
-            return true
-        }
-
-        override fun sendKeyEvent(event: KeyEvent): Boolean {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DEL -> {
-                        if (event.isShiftPressed) {
-                            paperLib.paperTextDeleteForward()
-                        } else {
-                            commitBackspace()
-                        }
-                        return true
-                    }
-                    KeyEvent.KEYCODE_ENTER -> {
-                        commitEnter()
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        paperLib.paperTextMoveLeft()
-                        syncFromNative()
-                        needsReshape = true
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        paperLib.paperTextMoveRight()
-                        syncFromNative()
-                        needsReshape = true
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        paperLib.paperTextMoveUp()
-                        syncFromNative()
-                        needsReshape = true
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        paperLib.paperTextMoveDown()
-                        syncFromNative()
-                        needsReshape = true
-                        return true
-                    }
-                    KeyEvent.KEYCODE_MOVE_HOME -> {
-                        paperLib.paperTextMoveToLineStart()
-                        syncFromNative()
-                        needsReshape = true
-                        return true
-                    }
-                    KeyEvent.KEYCODE_MOVE_END -> {
-                        paperLib.paperTextMoveToLineEnd()
-                        syncFromNative()
-                        needsReshape = true
-                        return true
-                    }
-                }
-            }
-            return super.sendKeyEvent(event)
-        }
-
-        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            if (text == null) {
-                paperLib.paperTextClearComposing()
-            } else {
-                val str = text.toString()
-                logIme("setComposingText: '$str', cursor=$newCursorPosition")
-                paperLib.paperTextSetComposing(str)
-            }
-            return true
-        }
-
-        override fun finishComposingText(): Boolean {
-            paperLib.paperTextClearComposing()
-            syncFromNative()
-            needsReshape = true
-            return true
-        }
-
-        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? {
-            val start = max(0, documentCursor - n)
-            return documentText.substring(start, documentCursor)
-        }
-
-        override fun getTextAfterCursor(n: Int, flags: Int): CharSequence? {
-            val end = min(documentText.length, documentCursor + n)
-            return documentText.substring(documentCursor, end)
-        }
-
-        override fun getSelectedText(flags: Int): CharSequence? {
-            if (documentSelectionStart != documentSelectionEnd) {
-                val start = min(documentSelectionStart, documentSelectionEnd)
-                val end = max(documentSelectionStart, documentSelectionEnd)
-                return documentText.substring(start, end)
-            }
-            return null
-        }
-
-        override fun performEditorAction(actionId: Int): Boolean {
-            if (actionId == EditorInfo.IME_ACTION_DONE ||
-                actionId == EditorInfo.IME_ACTION_NEXT ||
-                actionId == EditorInfo.IME_ACTION_UNSPECIFIED
-            ) {
-                commitEnter()
-                return true
-            }
-            return super.performEditorAction(actionId)
-        }
     }
 
     enum class PaperMaterialPresets {

@@ -494,4 +494,21 @@ Java_com_example_noat_PaperLib_paperTextDeleteForward(JNIEnv*, jobject) {
     renderer().textDeleteForward();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot(JNIEnv* env, jobject,
+    jstring text, jint selection_start_utf16, jint selection_end_utf16,
+    jint composing_start_utf16, jint composing_end_utf16, jlong revision) {
+    if (!text) return JNI_FALSE;
+    const char* utf8 = env->GetStringUTFChars(text, nullptr);
+    if (!utf8) return JNI_FALSE;
+    bool success = renderer().textSetEditorSnapshot(
+        utf8, static_cast<uint32_t>(strlen(utf8)),
+        selection_start_utf16, selection_end_utf16,
+        composing_start_utf16, composing_end_utf16,
+        static_cast<uint64_t>(revision)
+    );
+    env->ReleaseStringUTFChars(text, utf8);
+    return success ? JNI_TRUE : JNI_FALSE;
+}
+
 } // extern "C"
