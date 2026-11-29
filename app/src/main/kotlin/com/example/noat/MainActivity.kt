@@ -157,12 +157,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         // Observe view attachment
         imeInput.viewTreeObserver.addOnWindowAttachListener(object : ViewTreeObserver.OnWindowAttachListener {
-            override fun onWindowAttached(v: View) {
+            override fun onWindowAttached() {
                 viewAttached = true
                 logIme("IME input attached to window")
                 maybeShowIme()
             }
-            override fun onWindowDetached(v: View) {
+            override fun onWindowDetached() {
                 viewAttached = false
                 logIme("IME input detached from window")
             }
