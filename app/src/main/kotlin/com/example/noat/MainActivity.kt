@@ -18,9 +18,10 @@ import androidx.core.view.updatePadding
 import com.example.noat.R
 import com.example.noat.input.EditorSnapshotPublisher
 import com.example.noat.input.PaperEditText
-import com.example.noat.nativeapi.PaperLib
+import com.example.noat.PaperLib
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,6 +41,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isImeVisible = false
     private var imeRequested = false
     private var viewAttached = false
+
+    // Document text (mirrored from native via snapshot)
+    private var documentText = ""
 
     // Snapshot publisher
     private lateinit var snapshotPublisher: EditorSnapshotPublisher
@@ -214,14 +218,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (!needsReshape) return
         needsReshape = false
 
-        val json = paperLib.paperShapeText("auto", 24.0f, "ltr", "auto", "auto")
+        val useMyanmar = documentText.any { it.code > 0x7F }
+        val fontName = if (useMyanmar) "fonts/NotoSansMyanmar-VF.ttf" else "fonts/PatrickHand-Regular.ttf"
+        val script = if (useMyanmar) "Mymr" else "latn"
+        val language = if (useMyanmar) "my" else "en"
+
+        val json = paperLib.paperShapeText(fontName, documentText, 24.0f, "ltr", script, language)
         parseShapedRun(json)
 
         buildGpuInstances()
 
         val glyphIds = shapedGlyphIds.distinct().toIntArray()
         if (glyphIds.isNotEmpty()) {
-            val atlasJson = paperLib.paperTextPrepareAtlas(glyphIds, 24.0f, 4, "auto")
+            val atlasJson = paperLib.paperTextPrepareAtlas(glyphIds, 24.0f, 4, fontName)
             parseAtlasMeta(atlasJson)
             // Rebuild instances with atlas rects now that we have them.
             buildGpuInstances()

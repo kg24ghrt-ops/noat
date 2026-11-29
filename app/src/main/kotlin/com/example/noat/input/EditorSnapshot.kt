@@ -1,5 +1,8 @@
 package com.example.noat.input
 
+import kotlin.math.max
+import kotlin.math.min
+
 /**
  * Immutable snapshot of the editor state captured from Android's Editable buffer.
  *
