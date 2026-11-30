@@ -406,7 +406,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (isRendering) {
-                    val dt = (frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000.0
+                    val dt = (frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f
                     lastFrameTimeNanos = frameTimeNanos
 
                     var render = firstFrame
