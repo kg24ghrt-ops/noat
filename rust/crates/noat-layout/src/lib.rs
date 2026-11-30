@@ -178,7 +178,14 @@ mod tests {
         };
         let engine = LayoutEngine::new(paper, ruled).unwrap();
         let doc = noat_core::Document::default();
-        let shaped = noat_shaping::shape_document(doc.snapshot(), 24.0).unwrap();
+        let shaped = noat_shaping::shape_document(
+            doc.snapshot(),
+            &[],
+            24.0,
+            noat_shaping::Script::Latin,
+            "en",
+        )
+        .unwrap();
         let result = engine.layout(&shaped, doc.snapshot());
         assert!(result.lines.is_empty());
         assert_eq!(result.page_height_mm, 297.0);
@@ -199,7 +206,14 @@ mod tests {
         };
         let engine = LayoutEngine::new(paper, ruled).unwrap();
         let doc = noat_core::Document::new("a".to_string()).unwrap();
-        let shaped = noat_shaping::shape_document(doc.snapshot(), 24.0).unwrap();
+        let shaped = noat_shaping::shape_document(
+            doc.snapshot(),
+            &[],
+            24.0,
+            noat_shaping::Script::Latin,
+            "en",
+        )
+        .unwrap();
         let result = engine.layout(&shaped, doc.snapshot());
         assert_eq!(result.lines.len(), 1);
         assert_eq!(result.lines[0].baseline_y_mm, 25.4);
@@ -221,7 +235,14 @@ mod tests {
         };
         let engine = LayoutEngine::new(paper, ruled).unwrap();
         let doc = noat_core::Document::new("a".to_string()).unwrap();
-        let shaped = noat_shaping::shape_document(doc.snapshot(), 24.0).unwrap();
+        let shaped = noat_shaping::shape_document(
+            doc.snapshot(),
+            &[],
+            24.0,
+            noat_shaping::Script::Latin,
+            "en",
+        )
+        .unwrap();
         let result = engine.layout(&shaped, doc.snapshot());
         let sel = noat_core::Selection::new(0, 0).unwrap();
         let pos = engine.cursor_position_mm(&result, &sel);
