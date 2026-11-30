@@ -31,8 +31,6 @@
 #include "sdf_atlas.h"
 #include "paper_params.h"
 
-using namespace noat;
-
 namespace {
 
 struct PushConstants {
@@ -212,7 +210,7 @@ static JsonValue load_json_file(const std::string& path) {
     return json_parse(data, i);
 }
 
-static void apply_params_json(Params& p, const JsonValue& v) {
+static void apply_params_json(noat::Params& p, const JsonValue& v) {
     if (v.type != JsonValue::Object) return;
     auto gf = [&](const char* k, float& out) {
         auto it = v.obj.find(k);
@@ -947,7 +945,7 @@ int main(int argc, char** argv) {
     // Single combined parameter buffer (VMA, host visible)
     VkBufferCreateInfo ubuf_ci = {};
     ubuf_ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    ubuf_ci.size = sizeof(Params);
+    ubuf_ci.size = sizeof(noat::Params);
     ubuf_ci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     ubuf_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer ubo_buffer = VK_NULL_HANDLE;
@@ -964,11 +962,11 @@ int main(int argc, char** argv) {
     }
     void* ubo_mapped = ubo_alloc_info.pMappedData;
 
-    Params params = default_params();
+    noat::Params params = noat::default_params();
     if (!params_path.empty()) {
         apply_params_json(params, load_json_file(params_path));
     }
-    std::memcpy(ubo_mapped, &params, sizeof(Params));
+    std::memcpy(ubo_mapped, &params, sizeof(noat::Params));
     vmaFlushAllocation(allocator, ubo_alloc, 0, VK_WHOLE_SIZE);
 
     // GlyphInstances UBO
@@ -1052,7 +1050,7 @@ int main(int argc, char** argv) {
     VkDescriptorBufferInfo binfo = {};
     binfo.buffer = ubo_buffer;
     binfo.offset = 0;
-    binfo.range = sizeof(Params);
+    binfo.range = sizeof(noat::Params);
     VkDescriptorBufferInfo gi_binfo = {};
     gi_binfo.buffer = gi_ubo_buffer;
     gi_binfo.offset = 0;
