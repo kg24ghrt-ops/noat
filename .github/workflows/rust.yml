@@ -100,7 +100,7 @@ jobs:
 
       - name: Discover NDK root and configure Rust linker paths
         run: |
-          NDK_ROOT="${{ steps.setup-android.outputs.ndk-root }}"
+          NDK_ROOT="${ANDROID_NDK_ROOT}"
           echo "NDK root: $NDK_ROOT"
 
           AARCH64_LINKER="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
