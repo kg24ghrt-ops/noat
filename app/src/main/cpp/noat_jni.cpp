@@ -13,6 +13,7 @@
 #include "renderer.h"
 #include "text_shaper.h"
 #include "sdf_atlas.h"
+#include "paper_params.h"
 
 #include <cstring>
 #include <sstream>
