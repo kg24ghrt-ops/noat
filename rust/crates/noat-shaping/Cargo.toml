@@ -1,0 +1,24 @@
+[package]
+name = "noat-shaping"
+description = "NOAT text shaping: script itemization, font selection, glyph positions and clusters."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+noat-core = { workspace = true }
+noat-unicode = { workspace = true }
+thiserror = { workspace = true }
+
+# HarfRust is a candidate shaping backend, not an unconditional replacement.
+# See AGENTS.md HarfRust warning: test Myanmar stacked consonants, kinzi,
+# medials, reordered vowels, above/below marks, tone marks, asat, and mixed
+# English/Myanmar paragraphs before adopting for production.
+harfrust = { workspace = true, optional = true }
+
+[features]
+# Default build does NOT include HarfRust. Enable only after Myanmar shaping
+# conformance is validated against the existing C++ engine.
+default = []
+harfrust-backend = ["dep:harfrust"]
+
+[dev-dependencies]

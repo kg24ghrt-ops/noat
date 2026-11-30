@@ -1,0 +1,146 @@
+name: NOAT Rust CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: noat-rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-validation:
+    name: Host Cargo validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust stable toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          profile: minimal
+          override: true
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+        working-directory: rust
+
+      - name: cargo check --workspace
+        run: cargo check --workspace
+        working-directory: rust
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+        working-directory: rust
+
+      - name: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: rust
+
+  android-compilation:
+    name: Android Rust target compilation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: []
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Android SDK + NDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: >-
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;30.0.16248370
+            cmake;3.31.6
+
+      - name: Install Rust stable toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          profile: minimal
+          override: true
+
+      - name: Add Rust Android targets
+        run: |
+          rustup target add aarch64-linux-android
+          rustup target add x86_64-linux-android
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/
+          key: ${{ runner.os }}-cargo-android-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-android-
+
+      - name: Build noat-android for aarch64-linux-android
+        run: cargo build --release --package noat-android --target aarch64-linux-android
+        working-directory: rust
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_NDK_ROOT }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
+
+      - name: Build noat-android for x86_64-linux-android
+        run: cargo build --release --package noat-android --target x86_64-linux-android
+        working-directory: rust
+        env:
+          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_NDK_ROOT }}/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android31-clang
+
+      - name: Verify JNI symbols in ARM64 library
+        run: |
+          NDK_ROOT="${ANDROID_NDK_ROOT}"
+          LLVM_NM="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          SO_FILE="rust/target/aarch64-linux-android/release/libnoat_android.so"
+          if [ ! -f "$SO_FILE" ]; then
+            echo "ERROR: libnoat_android.so not found for aarch64" >&2
+            exit 1
+          fi
+          echo "=== ARM64 JNI exports ==="
+          "$LLVM_NM" --dynamic --defined-only "$SO_FILE" | grep "Java_" || true
+          file "$SO_FILE"
+
+      - name: Verify JNI symbols in x86_64 library
+        run: |
+          NDK_ROOT="${ANDROID_NDK_ROOT}"
+          LLVM_NM="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          SO_FILE="rust/target/x86_64-linux-android/release/libnoat_android.so"
+          if [ ! -f "$SO_FILE" ]; then
+            echo "ERROR: libnoat_android.so not found for x86_64" >&2
+            exit 1
+          fi
+          echo "=== x86_64 JNI exports ==="
+          "$LLVM_NM" --dynamic --defined-only "$SO_FILE" | grep "Java_" || true
+          file "$SO_FILE"
+
+      - name: Upload Rust shared libraries
+        uses: actions/upload-artifact@v6
+        with:
+          name: rust-android-libraries
+          path: |
+            rust/target/aarch64-linux-android/release/libnoat_android.so
+            rust/target/x86_64-linux-android/release/libnoat_android.so
+          if-no-files-found: error
+          retention-days: 30

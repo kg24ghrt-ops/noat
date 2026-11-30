@@ -1,0 +1,11 @@
+[package]
+name = "noat-unicode"
+description = "NOAT Unicode text processing: UTF-8 validation, grapheme segmentation, boundary conversion, Myanmar regression cases."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+unicode-segmentation = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]

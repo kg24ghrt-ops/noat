@@ -1,0 +1,16 @@
+[package]
+name = "noat-android"
+description = "NOAT Android JNI boundary and native surface integration."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+jni = { workspace = true }
+thiserror = { workspace = true }
+noat-core = { workspace = true }
+noat-render = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+raw-window-handle = { workspace = true }
+
+[dev-dependencies]

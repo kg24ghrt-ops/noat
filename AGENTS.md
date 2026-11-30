@@ -37,3 +37,69 @@ mixed precision: highp for positional/noise/hash, mediump for lighting/color whe
 
 ## Git workflow
 Work on feature branches. Never force-push. Never commit secrets. Inspect diffs with `git diff --check`. PRs target main. Do not claim build success until GitHub Actions confirms.
+
+---
+
+# Rust Migration Rules
+
+## 1. Rust compilation for Android happens through GitHub Actions.
+Rust code is compiled for Android targets (aarch64-linux-android, x86_64-linux-android)
+only in CI using the NDK installed on the GitHub runner. Never run `cargo build`
+for Android targets locally.
+
+## 2. No local Gradle or Android application builds.
+Do not run `./gradlew`, `gradle assembleDebug`, `assembleRelease`, or any APK/AAB
+packaging locally. Android application assembly is CI-only.
+
+## 3. No local Android NDK installation.
+Do not install the Android SDK, NDK, CMake, or Android Studio locally. Use only
+the host Rust toolchain for local validation.
+
+## 4. Local validation uses Cargo formatting, checking, tests and linting only.
+Permitted local commands:
+- `cargo fmt --all -- --check`
+- `cargo metadata --no-deps`
+- `cargo check --workspace`
+- `cargo test --workspace`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+
+Use isolated temporary `CARGO_HOME` and `CARGO_TARGET_DIR` to avoid polluting
+shared caches on limited phone storage.
+
+## 5. Rust modules are migrated incrementally.
+Do not rewrite everything at once. For each module: inspect C++ implementation,
+document behavior/API, define Rust interface, implement, add tests, compare
+against C++, run Cargo validation, run CI, review regressions, then retire the
+old implementation for that module.
+
+## 6. Existing functionality must not disappear during migration.
+Keep working C++ functionality intact until its Rust replacement is validated.
+Do not remove existing Vulkan code, shaders, or Android lifecycle code before
+the Rust replacement passes CI.
+
+## 7. Every module must have defined interfaces and tests.
+Each Rust crate must expose a public API with documentation and include unit
+tests covering its responsibilities.
+
+## 8. Cargo dependencies must be justified.
+Use the smallest reasonable dependency graph. Do not add duplicate Unicode
+libraries, multiple GPU abstraction layers, unnecessary serialization
+frameworks, unnecessary async runtimes, or abandoned libraries.
+
+## 9. Cargo.lock must remain committed.
+Pin tested versions through the lockfile. Commit `Cargo.lock` alongside
+`Cargo.toml`.
+
+## 10. Temporary local Cargo caches and build artifacts must be cleaned after work.
+Use isolated temporary directories for `CARGO_HOME` and `CARGO_TARGET_DIR`.
+After validation, run `cargo clean` and remove temporary registries/caches.
+Never delete `Cargo.toml`, `Cargo.lock`, Rust source files, or project config.
+
+## 11. Never log actual user text, clipboard contents or sensitive document contents.
+Logging must avoid PII and user document content.
+
+## 12. Never claim Android runtime, GPU or physical-device verification from Cargo checks alone.
+A successful `cargo check --workspace` for an Android target proves compilation,
+not runtime correctness. Do not claim GPU, physical-device, or Android runtime
+verification from host Cargo checks alone.
+

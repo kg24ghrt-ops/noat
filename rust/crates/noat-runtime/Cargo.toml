@@ -1,0 +1,11 @@
+[package]
+name = "noat-runtime"
+description = "NOAT background task coordination, worker lifecycle, channels, Tokio orchestration."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
