@@ -1,6 +1,7 @@
 package com.example.noat.input
 
 import android.text.Editable
+import android.text.Selection
 import android.text.Spannable
 import android.text.style.SuggestionSpan
 import android.util.Log
@@ -83,7 +84,7 @@ class EditorSnapshotPublisher(
     /** Updates internal state from Editable. */
     private fun updateFromEditable(editable: Editable) {
         currentText = editable.toString()
-        updateSelectionFromEditable(editable, editable.getSelectionStart(), editable.getSelectionEnd())
+        updateSelectionFromEditable(editable, Selection.getSelectionStart(editable), Selection.getSelectionEnd(editable))
         updateComposingFromEditable(editable)
     }
 
