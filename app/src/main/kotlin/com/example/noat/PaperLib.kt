@@ -18,6 +18,8 @@ class PaperLib {
     external fun paperInitWithSurface(surface: Surface): Unit
     external fun paperResize(width: Int, height: Int): Unit
     external fun paperRenderFrame(): Unit
+    /** Advances the caret blink clock; returns true if the caret is currently visible. */
+    external fun paperCaretUpdate(dtSeconds: Float): Boolean
     external fun paperShutdown(): Unit
     external fun paperGetInfo(): String
 

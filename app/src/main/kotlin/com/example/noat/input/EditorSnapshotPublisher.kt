@@ -23,7 +23,9 @@ import kotlin.math.max
  */
 class EditorSnapshotPublisher(
     private val paperLib: PaperLib,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main),
+    /** Invoked on the publishing thread when a snapshot is accepted by the native layer. */
+    private val onSnapshotAccepted: ((EditorSnapshot) -> Unit)? = null
 ) {
 
     /** Current editor state. */
@@ -151,6 +153,7 @@ class EditorSnapshotPublisher(
                     revision = snapshot.revision
                 )
                 if (success) {
+                    onSnapshotAccepted?.invoke(snapshot)
                     snapshotFlow.tryEmit(snapshot)
                     Log.d("NOAT/Input", "Published snapshot rev=${snapshot.revision} len=${snapshot.text.length} sel=${snapshot.selectionStartUtf16}-${snapshot.selectionEndUtf16} comp=${snapshot.composingStartUtf16}-${snapshot.composingEndUtf16}")
                 } else {

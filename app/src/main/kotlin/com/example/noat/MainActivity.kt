@@ -24,7 +24,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -42,12 +41,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var imeRequested = false
     private var viewAttached = false
 
-    // Document text (mirrored from native via snapshot)
+    // Document text (mirrored from native via snapshot). Source of truth for shaping.
     private var documentText = ""
 
     // Snapshot publisher
     private lateinit var snapshotPublisher: EditorSnapshotPublisher
-    private val scope = CoroutineScope(Dispatchers.IO)
 
     // Shaped run results (from native)
     private var shapedGlyphCount = 0
@@ -68,6 +66,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var gpuInstanceCount = 0
 
     private var needsReshape = false
+    private var lastCaretVisible = false
+    private var firstFrame = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,9 +112,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         imeInput.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
 
-        // Initialize snapshot publisher
-        snapshotPublisher = EditorSnapshotPublisher(paperLib, scope)
-        imeInput.setSnapshotPublisher(snapshotPublisher, scope)
+        // Initialize snapshot publisher (runs JNI on UI thread to avoid races with the render loop).
+        snapshotPublisher = EditorSnapshotPublisher(
+            paperLib,
+            CoroutineScope(Dispatchers.Main)
+        ) { snapshot ->
+            documentText = snapshot.text
+            needsReshape = true
+        }
+        imeInput.setSnapshotPublisher(snapshotPublisher, CoroutineScope(Dispatchers.Main))
 
         // Observe IME visibility via window insets
         ViewCompat.setOnApplyWindowInsetsListener(imeInput) { _, windowInsets ->
@@ -226,15 +232,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val json = paperLib.paperShapeText(fontName, documentText, 24.0f, "ltr", script, language)
         parseShapedRun(json)
 
-        buildGpuInstances()
-
         val glyphIds = shapedGlyphIds.distinct().toIntArray()
         if (glyphIds.isNotEmpty()) {
             val atlasJson = paperLib.paperTextPrepareAtlas(glyphIds, 24.0f, 4, fontName)
             parseAtlasMeta(atlasJson)
-            // Rebuild instances with atlas rects now that we have them.
-            buildGpuInstances()
         }
+
+        // Build instances once, now that atlas rects are known.
+        buildGpuInstances()
 
         paperLib.paperTextUploadInstances(gpuInstances, gpuInstanceCount)
         paperLib.paperTextSetAtlas()
@@ -396,14 +401,31 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (isRendering) return
         isRendering = true
         lastFrameTimeNanos = System.nanoTime()
+        firstFrame = true
+        lastCaretVisible = false
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (isRendering) {
                     val dt = (frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000.0
                     lastFrameTimeNanos = frameTimeNanos
 
-                    performReshapeIfNeeded()
-                    paperLib.paperRenderFrame()
+                    var render = firstFrame
+                    firstFrame = false
+
+                    if (needsReshape) {
+                        performReshapeIfNeeded()
+                        render = true
+                    }
+
+                    val caretVisible = paperLib.paperCaretUpdate(dt)
+                    val caretChanged = caretVisible != lastCaretVisible
+                    lastCaretVisible = caretVisible
+                    if (caretChanged) render = true
+
+                    if (render) {
+                        paperLib.paperRenderFrame()
+                    }
+                    // else: idle frame skipped (no GPU work)
 
                     Choreographer.getInstance().postFrameCallback(this)
                 }

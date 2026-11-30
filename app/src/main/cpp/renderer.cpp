@@ -11,6 +11,7 @@
 #include <stb_image_write.h>
 
 #include "renderer.h"
+#include "paper_params.h"
 #include "paper_wear_spv.h"
 #include "vert_spirv.inc"
 #include "text_vert_spv.h"
@@ -397,7 +398,7 @@ bool AppRenderer::createRenderResourcesOnce() {
     // Params uniform buffer (VMA, host visible).
     VkBufferCreateInfo ubufCi = {};
     ubufCi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    ubufCi.size = 272;  // sizeof(Params), padded to alignas(16)
+    ubufCi.size = sizeof(Params);  // 272 bytes, alignas(16), matches GLSL 'Params'
     ubufCi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     ubufCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VmaAllocationCreateInfo ubufAllocCi = {};
