@@ -64,6 +64,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Set up Android SDK + NDK
+        id: setup-android
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
@@ -72,6 +73,7 @@ jobs:
             platforms;android-36
             build-tools;36.0.0
             ndk;30.0.16248370
+            cmake;3.31.6
 
       - name: Install Rust stable toolchain
         uses: actions-rs/toolchain@v1
@@ -96,17 +98,40 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-android-
 
+      - name: Discover NDK root and configure Rust linker paths
+        run: |
+          NDK_ROOT="${{ steps.setup-android.outputs.ndk-root }}"
+          echo "NDK root: $NDK_ROOT"
+
+          AARCH64_LINKER="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
+          X86_64_LINKER="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android31-clang"
+
+          echo "AArch64 linker: $AARCH64_LINKER"
+          echo "x86_64 linker: $X86_64_LINKER"
+
+          if [ ! -f "$AARCH64_LINKER" ]; then
+            echo "ERROR: AArch64 linker not found at $AARCH64_LINKER" >&2
+            echo "NDK contents:" >&2
+            ls "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/" 2>/dev/null || true
+            exit 1
+          fi
+          if [ ! -f "$X86_64_LINKER" ]; then
+            echo "ERROR: x86_64 linker not found at $X86_64_LINKER" >&2
+            exit 1
+          fi
+
+          echo "ANDROID_NDK_ROOT=$NDK_ROOT" >> $GITHUB_ENV
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$AARCH64_LINKER" >> $GITHUB_ENV
+          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$X86_64_LINKER" >> $GITHUB_ENV
+          echo "All NDK toolchain paths configured"
+
       - name: Build noat-android (cdylib) for aarch64-linux-android
         run: cargo build --release --package noat-android --target aarch64-linux-android
         working-directory: rust
-        env:
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_NDK_ROOT }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
 
       - name: Build noat-android (cdylib) for x86_64-linux-android
         run: cargo build --release --package noat-android --target x86_64-linux-android
         working-directory: rust
-        env:
-          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_NDK_ROOT }}/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android31-clang
 
       - name: Verify ARM64 shared library
         run: |
@@ -117,7 +142,6 @@ jobs:
           fi
           echo "=== ARM64 shared library ==="
           file "$SO_FILE"
-          # Verify ELF architecture is AArch64
           file "$SO_FILE" | grep -q "aarch64" || { echo "ERROR: not an aarch64 ELF" >&2; exit 1; }
 
       - name: Verify x86_64 shared library
@@ -129,7 +153,6 @@ jobs:
           fi
           echo "=== x86_64 shared library ==="
           file "$SO_FILE"
-          # Verify ELF architecture is x86-64
           file "$SO_FILE" | grep -q "x86-64" || { echo "ERROR: not an x86-64 ELF" >&2; exit 1; }
 
       - name: Upload Rust shared libraries
