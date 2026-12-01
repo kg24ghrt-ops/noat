@@ -16,6 +16,17 @@
 //! All functions use the standard JNI naming convention
 //! `Java_com_example_noat_PaperLib_<method>` and are exported with
 //! `#[unsafe(no_mangle)]`.
+//!
+//! Platform note: All `ndk_sys` / `raw_window_handle` usage is cfg-gated
+//! behind `target_os = "android"`. On non-Android targets (host CI), the
+//! crate compiles with stub implementations so `cargo check` and
+//! `cargo test` pass without the Android NDK.
+
+#[cfg(target_os = "android")]
+use ndk_sys as ndk;
+
+#[cfg(target_os = "android")]
+use raw_window_handle::AndroidNdkWindowHandle;
 
 use noat_core::{Document, DocumentError};
 use noat_render::{RenderError, Renderer, RendererConfig};
@@ -23,12 +34,26 @@ use once_cell::sync::Lazy;
 use std::sync::Mutex;
 use thiserror::Error;
 
-/// ANativeWindow pointer wrapped to be Send + Sync.
+// ---------------------------------------------------------------------------
+// Platform abstraction for the native window handle
+// ---------------------------------------------------------------------------
+
+/// Opaque native window pointer type.
+///
+/// On Android this is `*mut ndk_sys::ANativeWindow`; on other targets it
+/// is `*mut c_void` so the crate compiles on host CI runners.
+#[cfg(target_os = "android")]
+pub type NativeWindowPtr = ndk::ANativeWindow;
+
+#[cfg(not(target_os = "android"))]
+pub type NativeWindowPtr = std::ffi::c_void;
+
+/// Native window pointer wrapped to be Send + Sync.
 ///
 /// All JNI calls originate from the Android UI thread (per PaperLib.kt
 /// thread-safety contract), so this wrapper is safe: the pointer is only
 /// ever accessed from that one thread.
-pub struct NativeWindow(*mut ndk_sys::ANativeWindow);
+pub struct NativeWindow(*mut NativeWindowPtr);
 
 unsafe impl Send for NativeWindow {}
 unsafe impl Sync for NativeWindow {}
@@ -83,13 +108,103 @@ fn lock_state() -> Result<std::sync::MutexGuard<'static, Option<NativeRenderStat
         .map_err(|e| AndroidError::Jni(format!("render state lock poisoned: {e}")))
 }
 
+/// Platform-specific surface creation from a native window.
+///
+/// On Android this creates a wgpu Surface from an ANativeWindow via
+/// `raw_window_handle`. On other targets it returns an error because
+/// there is no Android surface to create from.
+#[cfg(target_os = "android")]
+unsafe fn create_surface_from_window(
+    instance: &wgpu::Instance,
+    window: *mut ndk::ANativeWindow,
+    _width: u32,
+    _height: u32,
+) -> Result<(wgpu::Surface<'static>, *mut ndk::ANativeWindow), AndroidError> {
+    // Build Android raw window handle from the ANativeWindow pointer.
+    let raw_window_handle = AndroidNdkWindowHandle::new(
+        std::ptr::NonNull::new(window as *mut std::ffi::c_void).unwrap(),
+    )
+    .into();
+
+    let surface_target = wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: None,
+        raw_window_handle,
+    };
+
+    // Create surface from the Android window handle.
+    let surface = unsafe { instance.create_surface_unsafe(surface_target) }
+        .map_err(|e| AndroidError::Jni(format!("create surface: {e:?}")))?;
+
+    Ok((surface, window))
+}
+
+/// Platform-specific surface creation stub for non-Android targets.
+#[cfg(not(target_os = "android"))]
+unsafe fn create_surface_from_window(
+    _instance: &wgpu::Instance,
+    _window: *mut std::ffi::c_void,
+    _width: u32,
+    _height: u32,
+) -> Result<(wgpu::Surface<'static>, *mut std::ffi::c_void), AndroidError> {
+    Err(AndroidError::InvalidSurfaceHandle)
+}
+
+/// Platform-specific window release.
+#[cfg(target_os = "android")]
+unsafe fn release_native_window(window: *mut ndk::ANativeWindow) {
+    unsafe {
+        ndk::ANativeWindow_release(window);
+    }
+}
+
+/// Platform-specific window release stub for non-Android targets.
+#[cfg(not(target_os = "android"))]
+unsafe fn release_native_window(_window: *mut std::ffi::c_void) {
+    // No-op on non-Android targets.
+}
+
+/// Platform-specific ANativeWindow extraction from a Java Surface.
+#[cfg(target_os = "android")]
+unsafe fn window_from_surface(
+    env: *mut jni::sys::JNIEnv,
+    surface: jni::sys::jobject,
+) -> *mut ndk::ANativeWindow {
+    unsafe { ndk::ANativeWindow_fromSurface(env as *mut _, surface) }
+}
+
+/// Platform-specific window dimension queries.
+#[cfg(target_os = "android")]
+unsafe fn window_dimensions(window: *mut ndk::ANativeWindow) -> (u32, u32) {
+    unsafe {
+        (
+            ndk::ANativeWindow_getWidth(window) as u32,
+            ndk::ANativeWindow_getHeight(window) as u32,
+        )
+    }
+}
+
+/// Platform-specific dimension stub for non-Android targets.
+#[cfg(not(target_os = "android"))]
+unsafe fn window_from_surface(
+    _env: *mut jni::sys::JNIEnv,
+    _surface: jni::sys::jobject,
+) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+
+/// Platform-specific dimension stub for non-Android targets.
+#[cfg(not(target_os = "android"))]
+unsafe fn window_dimensions(_window: *mut std::ffi::c_void) -> (u32, u32) {
+    (0, 0)
+}
+
 /// Initialize the native renderer with an Android native window.
 ///
 /// Creates a wgpu [`Instance`] and [`Surface`] from the ANativeWindow,
 /// then initializes the adapter, device, and queue against the surface.
 ///
-/// The ANativeWindow reference returned by [`ndk_sys::ANativeWindow_fromSurface`]
-/// is retained for the lifetime of the wgpu Surface and released only in
+/// The ANativeWindow reference returned by `window_from_surface` is
+/// retained for the lifetime of the wgpu Surface and released only in
 /// [`shutdown`].
 ///
 /// # Safety
@@ -99,7 +214,7 @@ fn lock_state() -> Result<std::sync::MutexGuard<'static, Option<NativeRenderStat
 pub unsafe fn init_renderer(
     width: u32,
     height: u32,
-    window: *mut ndk_sys::ANativeWindow,
+    window: *mut NativeWindowPtr,
 ) -> Result<(), AndroidError> {
     if window.is_null() {
         return Err(AndroidError::InvalidSurfaceHandle);
@@ -114,20 +229,9 @@ pub unsafe fn init_renderer(
         memory_budget_thresholds: Default::default(),
     });
 
-    // Build Android raw window handle from the ANativeWindow pointer.
-    let raw_window_handle = raw_window_handle::AndroidNdkWindowHandle::new(
-        std::ptr::NonNull::new(window as *mut std::ffi::c_void).unwrap(),
-    )
-    .into();
-
-    let surface_target = wgpu::SurfaceTargetUnsafe::RawHandle {
-        raw_display_handle: None,
-        raw_window_handle,
-    };
-
-    // Create surface from the Android window handle.
-    let surface = unsafe { instance.create_surface_unsafe(surface_target) }
-        .map_err(|e| AndroidError::Jni(format!("create surface: {e:?}")))?;
+    // Create surface from the native window.
+    let (surface, _retained_window) =
+        unsafe { create_surface_from_window(&instance, window, width, height)? };
 
     let mut renderer = Renderer::new(RendererConfig {
         width,
@@ -215,7 +319,7 @@ fn shutdown_locked(state: &mut NativeRenderState) {
     state.renderer = None;
     if let Some(NativeWindow(window)) = state.window.take() {
         unsafe {
-            ndk_sys::ANativeWindow_release(window);
+            release_native_window(window);
         }
     }
 }
@@ -278,13 +382,12 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperInitWithSurface(
     _class: jni::sys::jclass,
     surface: jni::sys::jobject,
 ) {
-    let window = unsafe { ndk_sys::ANativeWindow_fromSurface(env as *mut _, surface) };
+    let window = unsafe { window_from_surface(env, surface) };
     if window.is_null() {
         return;
     }
 
-    let width = unsafe { ndk_sys::ANativeWindow_getWidth(window) } as u32;
-    let height = unsafe { ndk_sys::ANativeWindow_getHeight(window) } as u32;
+    let (width, height) = unsafe { window_dimensions(window) };
 
     let _ = unsafe { init_renderer(width, height, window) };
     // NOTE: window reference is retained in NativeRenderState and released
