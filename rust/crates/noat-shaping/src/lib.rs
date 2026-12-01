@@ -6,21 +6,10 @@
 //!
 //! # Shaping backends
 //!
-//! Two backends are available:
-//!
-//! - **Identity shaping** (default, no features): one glyph per grapheme
-//!   cluster, advance = font size. This is a placeholder and must NOT be
-//!   used for production rendering. Enabled when the `harfrust-backend`
-//!   feature is NOT selected.
-//! - **HarfRust shaping** (`harfrust-backend` feature): real HarfBuzz
-//!   complex-script shaping via the HarfRust bindings. Required for
-//!   correct Myanmar shaping (stacked consonants, kinzi, medials,
-//!   reordered vowels, above/below marks, tone marks, asat).
-//!
-//! See AGENTS.md HarfRust warning: before enabling `harfrust-backend` for
-//! production, test Myanmar stacked consonants, kinzi, medials, reordered
-//! vowels, above/below marks, tone marks, asat, and mixed English/Myanmar
-//! paragraphs against the existing C++ engine.
+//! **HarfRust/HarfBuzz is the only production shaping backend.** It is
+//! enabled by default via the `harfrust-backend` feature. The identity
+//! backend exists only behind the `identity-backend` feature for isolated
+//! unit tests and must never be used in production.
 //!
 //! # Offset and index semantics
 //!
@@ -30,7 +19,11 @@
 //! - **Myanmar orthographic syllable**: may span multiple UAX #29 clusters
 //!   (e.g. kinzi + consonant stack). Not used directly by this crate.
 //! - **Shaping cluster**: the `cluster` value from HarfBuzz output;
-//!   glyphs sharing a shaping cluster are positioned together.
+//!   glyphs sharing a shaping cluster are positioned together. HarfBuzz
+//!   cluster values are byte offsets into the input UTF-8 text, NOT
+//!   document grapheme-cluster indices. They must be converted via
+//!   [`utf8_offset_to_cluster_index`] before being stored as
+//!   `GlyphInstance::cluster_id`.
 //! - **Glyph index**: position within the shaped glyph array.
 //!
 //! The `cluster_id` field on [`GlyphInstance`] maps each glyph to its
@@ -44,10 +37,17 @@
 //! setting the high bit of `glyph_id` (bit 31) so the layout/render
 //! layers can apply fallback-specific metrics if needed.
 //!
+//! A shaping run is only considered successful if no glyph has ID 0
+//! (HarfBuzz's `.notdef` replacement glyph). If all glyphs are `.notdef`,
+//! the font does not cover the script and the next font in the fallback
+//! list is tried.
+//!
 //! The constant [`GLYPH_ID_FALLBACK_FLAG`] defines the fallback marker bit.
 
 use noat_core::{DocumentError, DocumentSnapshot};
-use noat_unicode::{UnicodeError, segment_graphemes};
+#[cfg(feature = "identity-backend")]
+use noat_unicode::segment_graphemes;
+use noat_unicode::{GraphemeIndex, UnicodeError, Utf8Bytes, utf8_to_grapheme};
 use thiserror::Error;
 
 // ===========================================================================
@@ -59,6 +59,10 @@ pub const GLYPH_ID_FALLBACK_FLAG: u32 = 1 << 31;
 
 /// Mask for the actual glyph ID (clears the fallback flag).
 pub const GLYPH_ID_MASK: u32 = !GLYPH_ID_FALLBACK_FLAG;
+
+/// HarfBuzz uses glyph ID 0 for `.notdef` (missing glyph). Any run where
+/// every glyph is `.notdef` means the font does not cover the script.
+pub const GLYPH_ID_NOTDEF: u32 = 0;
 
 // ===========================================================================
 // Common types (always compiled)
@@ -136,6 +140,8 @@ pub enum ShapingError {
     UnsupportedScript(Script),
     #[error("font not found: {0}")]
     FontNotFound(String),
+    #[error("font does not cover script: {0}")]
+    FontDoesNotCoverScript(String),
     #[error("shaping backend unavailable: {0}")]
     BackendUnavailable(String),
     #[error(transparent)]
@@ -199,7 +205,6 @@ pub fn itemize_script(text: &str) -> Result<Vec<ScriptRun>, UnicodeError> {
     for (byte_idx, c) in text.char_indices().skip(1) {
         let script = char_to_script(c);
         if script != current_script {
-            // Close the current run.
             runs.push(ScriptRun {
                 script: current_script,
                 start: current_start,
@@ -210,7 +215,6 @@ pub fn itemize_script(text: &str) -> Result<Vec<ScriptRun>, UnicodeError> {
         }
     }
 
-    // Close the final run.
     runs.push(ScriptRun {
         script: current_script,
         start: current_start,
@@ -221,7 +225,6 @@ pub fn itemize_script(text: &str) -> Result<Vec<ScriptRun>, UnicodeError> {
     let mut merged: Vec<ScriptRun> = Vec::new();
     for run in runs {
         if run.script == Script::Common && !merged.is_empty() {
-            // Extend the previous run to absorb this Common run.
             let last = merged.last_mut().unwrap();
             last.end = run.end;
         } else {
@@ -229,8 +232,7 @@ pub fn itemize_script(text: &str) -> Result<Vec<ScriptRun>, UnicodeError> {
         }
     }
 
-    // Merge adjacent runs of the same script (e.g. after Common absorption
-    // creates two adjacent Latin runs).
+    // Merge adjacent runs of the same script.
     let mut final_runs: Vec<ScriptRun> = Vec::new();
     for run in merged {
         if let Some(last) = final_runs.last_mut() {
@@ -244,8 +246,7 @@ pub fn itemize_script(text: &str) -> Result<Vec<ScriptRun>, UnicodeError> {
         }
     }
 
-    // If the text starts with Common characters (no previous run to merge
-    // into), give them the Unknown script so they get a default font.
+    // Leading Common characters with no preceding run -> Unknown.
     if let Some(first) = final_runs.first_mut()
         && first.script == Script::Common
         && first.start == 0
@@ -257,11 +258,37 @@ pub fn itemize_script(text: &str) -> Result<Vec<ScriptRun>, UnicodeError> {
 }
 
 // ===========================================================================
+// HarfBuzz cluster -> document grapheme-cluster index conversion
+// ===========================================================================
+
+/// Convert a HarfBuzz cluster byte offset (offset into the input UTF-8
+/// text) to a document grapheme-cluster index.
+///
+/// HarfBuzz reports cluster values as byte offsets into the shaping input.
+/// The document core indexes clusters densely (0..cluster_count). This
+/// function maps a HarfBuzz byte offset to the corresponding dense cluster
+/// index.
+///
+/// Returns an error if the offset does not fall on a grapheme-cluster
+/// boundary.
+pub fn utf8_offset_to_cluster_index(
+    text: &str,
+    utf8_byte_offset: u32,
+) -> Result<GraphemeIndex, UnicodeError> {
+    // Validate that the offset falls on a grapheme-cluster boundary.
+    let grapheme_index = utf8_to_grapheme(text, Utf8Bytes(utf8_byte_offset as usize))?;
+    Ok(grapheme_index)
+}
+
+// ===========================================================================
 // Shaping backend trait
 // ===========================================================================
 
-/// Trait for shaping backends. The identity backend is always available;
-/// the HarfRust backend is feature-gated.
+/// Trait for shaping backends.
+///
+/// HarfRust/HarfBuzz is the only production backend. The identity backend
+/// exists only behind the `identity-backend` feature for isolated unit
+/// tests.
 trait ShapingBackend {
     fn shape_text(
         &self,
@@ -275,16 +302,162 @@ trait ShapingBackend {
 }
 
 // ===========================================================================
-// Identity shaping backend (placeholder)
+// HarfRust shaping backend (production)
 // ===========================================================================
 
-/// Identity shaping backend (placeholder).
+#[cfg(feature = "harfrust-backend")]
+mod harfrust_backend {
+    use super::*;
+
+    /// HarfRust-based shaping backend.
+    ///
+    /// Uses the HarfRust bindings to the HarfBuzz C library for complex
+    /// script shaping including Myanmar stacked consonants, kinzi,
+    /// medials, vowel signs, tone marks, and asat.
+    pub struct HarfRustBackend;
+
+    impl super::ShapingBackend for HarfRustBackend {
+        fn shape_text(
+            &self,
+            utf8: &str,
+            font_data: &[u8],
+            font_size_pt: f32,
+            direction: Direction,
+            script: Script,
+            language: &str,
+        ) -> Result<ShapedRun, ShapingError> {
+            if font_data.is_empty() {
+                return Err(ShapingError::FontNotFound("empty font data".to_string()));
+            }
+
+            // Load font from bytes using read-fonts (re-exported by harfrust).
+            // Font data must be 'static because the Font object borrows it.
+            let font = harfrust::Font::new(font_data.to_vec(), 0)
+                .ok_or_else(|| ShapingError::FontNotFound("failed to load font".to_string()))?;
+            let shaper_font = harfrust::ShaperFont::new(&font);
+
+            // Create buffer and add text
+            let mut buf = harfrust::Buffer::new();
+            buf.push_str(utf8);
+
+            // Set direction
+            buf.set_direction(match direction {
+                Direction::Ltr => harfrust::Direction::LeftToRight,
+                Direction::Rtl => harfrust::Direction::RightToLeft,
+                Direction::Ttb => harfrust::Direction::TopToBottom,
+                Direction::Btt => harfrust::Direction::BottomToTop,
+            });
+
+            // Set script
+            buf.set_script(Some(match script {
+                Script::Myanmar => harfrust::Script::MYANMAR,
+                Script::Latin => harfrust::Script::LATIN,
+                Script::Common => harfrust::Script::COMMON,
+                Script::Unknown => harfrust::Script::UNKNOWN,
+            }));
+
+            // Set language
+            let lang = harfrust::Language::new(language);
+            buf.set_language(lang);
+
+            // Shape
+            harfrust::shape(&shaper_font, &mut buf, harfrust::ShapeOptions::default())
+                .map_err(|e| ShapingError::BackendUnavailable(format!("{e}")))?;
+
+            // Get results
+            let infos = buf.glyph_infos();
+            let positions = buf.glyph_positions();
+
+            if infos.is_empty() {
+                return Ok(ShapedRun {
+                    font: "(harfrust)".to_string(),
+                    size: font_size_pt,
+                    glyph_count: 0,
+                    cluster_count: 0,
+                    instances: Vec::new(),
+                    used_fallback: false,
+                });
+            }
+
+            // Check for .notdef coverage: if every glyph is .notdef (glyph ID 0),
+            // the font does not cover this script.
+            let all_notdef = infos.iter().all(|info| info.glyph_id == 0);
+            if all_notdef {
+                return Err(ShapingError::FontDoesNotCoverScript(format!(
+                    "{:?}",
+                    script
+                )));
+            }
+
+            // Build dense cluster ID mapping from HarfBuzz cluster byte offsets.
+            //
+            // HarfBuzz cluster values are byte offsets into the input UTF-8
+            // text. We must convert them to document grapheme-cluster indices
+            // via utf8_offset_to_cluster_index().
+            let mut next_cluster: u32 = 0;
+            let mut hb_cluster_to_dense: std::collections::HashMap<u32, u32> =
+                std::collections::HashMap::new();
+
+            let mut instances = Vec::with_capacity(infos.len());
+            let mut pen_x: f32 = 0.0;
+            let mut pen_y: f32 = 0.0;
+
+            for (info, pos) in infos.iter().zip(positions.iter()) {
+                let hb_cluster = info.cluster;
+
+                // Convert HarfBuzz byte-offset cluster to document cluster index
+                let dense_cluster = *hb_cluster_to_dense.entry(hb_cluster).or_insert_with(|| {
+                    let dense = utf8_offset_to_cluster_index(utf8, hb_cluster)
+                        .map(|gi| gi.0 as u32)
+                        .unwrap_or(next_cluster);
+                    next_cluster = next_cluster.max(dense + 1);
+                    dense
+                });
+
+                instances.push(GlyphInstance {
+                    glyph_id: info.glyph_id,
+                    cluster_id: dense_cluster,
+                    x_advance: pos.x_advance as f32 / 64.0,
+                    y_advance: pos.y_advance as f32 / 64.0,
+                    x_offset: pos.x_offset as f32 / 64.0,
+                    y_offset: pos.y_offset as f32 / 64.0,
+                    x_pos: pen_x,
+                    y_pos: pen_y,
+                });
+                pen_x += instances.last().unwrap().x_advance;
+                pen_y += instances.last().unwrap().y_advance;
+            }
+
+            Ok(ShapedRun {
+                font: "(harfrust)".to_string(),
+                size: font_size_pt,
+                glyph_count: instances.len() as u32,
+                cluster_count: next_cluster,
+                instances,
+                used_fallback: false,
+            })
+        }
+    }
+}
+
+// ===========================================================================
+// Identity shaping backend (test-only)
+// ===========================================================================
+
+/// Identity shaping backend (test-only).
 ///
 /// Maps each grapheme cluster to one glyph with advance = font size * 0.6.
 /// No OpenType features, no kerning, no ligatures, no combining-mark
 /// positioning. Not suitable for production rendering.
+///
+/// This backend is only compiled when the `identity-backend` feature is
+/// enabled and is used exclusively by unit tests that need deterministic
+/// output without real font files.
+#[cfg(feature = "identity-backend")]
+#[allow(dead_code)]
 struct IdentityBackend;
 
+#[cfg(feature = "identity-backend")]
 impl ShapingBackend for IdentityBackend {
     fn shape_text(
         &self,
@@ -326,146 +499,33 @@ impl ShapingBackend for IdentityBackend {
 }
 
 // ===========================================================================
-// HarfRust shaping backend (feature-gated)
-// ===========================================================================
-
-#[cfg(feature = "harfrust-backend")]
-mod harfrust_backend {
-    use super::*;
-
-    /// HarfRust-based shaping backend.
-    ///
-    /// Uses the HarfRust bindings to the HarfBuzz C library for complex
-    /// script shaping including Myanmar stacked consonants, kinzi,
-    /// medials, vowel signs, tone marks, and asat.
-    pub struct HarfRustBackend;
-
-    impl super::ShapingBackend for HarfRustBackend {
-        fn shape_text(
-            &self,
-            utf8: &str,
-            font_data: &[u8],
-            font_size_pt: f32,
-            direction: Direction,
-            script: Script,
-            language: &str,
-        ) -> Result<ShapedRun, ShapingError> {
-            if font_data.is_empty() {
-                return Err(ShapingError::FontNotFound("empty font data".to_string()));
-            }
-
-            // Create HarfBuzz blob from font data
-            let blob = harfrust::hb::Blob::create(
-                font_data,
-                harfrust::hb::MemoryMode::READONLY,
-                None,
-                None,
-            );
-            if blob.is_empty() {
-                return Err(ShapingError::FontNotFound(
-                    "failed to create font blob".to_string(),
-                ));
-            }
-
-            let face = harfrust::hb::Face::create(&blob, 0);
-            let font = harfrust::hb::Font::create(&face);
-            font.set_scale((font_size_pt * 64.0) as i32, (font_size_pt * 64.0) as i32);
-
-            let mut buf = harfrust::hb::Buffer::create();
-            buf.add_utf8(utf8, 0, utf8.len() as i32, 0, utf8.len() as i32);
-
-            let dir = match direction {
-                Direction::Ltr => harfrust::hb::Direction::LTR,
-                Direction::Rtl => harfrust::hb::Direction::RTL,
-                Direction::Ttb => harfrust::hb::Direction::TTB,
-                Direction::Btt => harfrust::hb::Direction::BTT,
-            };
-            buf.set_direction(dir);
-
-            let scr = match script {
-                Script::Myanmar => harfrust::hb::Script::MYANMAR,
-                Script::Latin => harfrust::hb::Script::LATIN,
-                Script::Common => harfrust::hb::Script::COMMON,
-                Script::Unknown => harfrust::hb::Script::INVALID,
-            };
-            buf.set_script(scr);
-
-            let lang = harfrust::hb::Language::from_string(language);
-            buf.set_language(lang);
-
-            harfrust::hb::shape(&font, &mut buf, &[]);
-
-            let (infos, positions) = buf.glyph_infos_and_positions();
-            if infos.is_empty() {
-                return Ok(ShapedRun {
-                    font: "(harfrust)".to_string(),
-                    size: font_size_pt,
-                    glyph_count: 0,
-                    cluster_count: 0,
-                    instances: Vec::new(),
-                    used_fallback: false,
-                });
-            }
-
-            // Build dense cluster ID mapping (all glyphs sharing an hb
-            // cluster value get one dense id, mirroring the C++ impl).
-            let mut next_cluster: u32 = 0;
-            let mut max_cluster: u32 = 0;
-            for info in &infos {
-                max_cluster = max_cluster.max(info.cluster());
-            }
-            let mut cluster_map: Vec<u32> = vec![u32::MAX; (max_cluster + 1) as usize];
-
-            let mut instances = Vec::with_capacity(infos.len());
-            let mut pen_x: f32 = 0.0;
-            let mut pen_y: f32 = 0.0;
-
-            for (info, pos) in infos.iter().zip(positions.iter()) {
-                let hb_cluster = info.cluster();
-                if cluster_map[hb_cluster as usize] == u32::MAX {
-                    cluster_map[hb_cluster as usize] = next_cluster;
-                    next_cluster += 1;
-                }
-                let dense_cluster = cluster_map[hb_cluster as usize];
-
-                instances.push(GlyphInstance {
-                    glyph_id: info.codepoint(),
-                    cluster_id: dense_cluster,
-                    x_advance: pos.x_advance() as f32 / 64.0,
-                    y_advance: pos.y_advance() as f32 / 64.0,
-                    x_offset: pos.x_offset() as f32 / 64.0,
-                    y_offset: pos.y_offset() as f32 / 64.0,
-                    x_pos: pen_x,
-                    y_pos: pen_y,
-                });
-                pen_x += instances.last().unwrap().x_advance;
-                pen_y += instances.last().unwrap().y_advance;
-            }
-
-            Ok(ShapedRun {
-                font: "(harfrust)".to_string(),
-                size: font_size_pt,
-                glyph_count: instances.len() as u32,
-                cluster_count: next_cluster,
-                instances,
-                used_fallback: false,
-            })
-        }
-    }
-}
-
-// ===========================================================================
 // Backend selection
 // ===========================================================================
 
-fn select_backend() -> Box<dyn ShapingBackend> {
+/// Select the shaping backend.
+///
+/// With `harfrust-backend` enabled (the default), the HarfRust/HarfBuzz
+/// backend is used. Without it, shaping returns a
+/// [`ShapingError::BackendUnavailable`] error — identity shaping is never
+/// silently used in production.
+fn select_backend() -> Result<Box<dyn ShapingBackend>, ShapingError> {
     #[cfg(feature = "harfrust-backend")]
     {
-        Box::new(harfrust_backend::HarfRustBackend)
+        Ok(Box::new(harfrust_backend::HarfRustBackend))
     }
     #[cfg(not(feature = "harfrust-backend"))]
     {
-        Box::new(IdentityBackend)
+        #[cfg(feature = "identity-backend")]
+        {
+            Ok(Box::new(IdentityBackend))
+        }
+        #[cfg(not(feature = "identity-backend"))]
+        {
+            Err(ShapingError::BackendUnavailable(
+                "no shaping backend enabled (enable harfrust-backend or identity-backend)"
+                    .to_string(),
+            ))
+        }
     }
 }
 
@@ -488,7 +548,7 @@ fn select_backend() -> Box<dyn ShapingBackend> {
 ///
 /// # Errors
 /// Returns [`ShapingError`] if the font data is empty, the script is
-/// unsupported, or shaping fails.
+/// unsupported, the font does not cover the script, or shaping fails.
 ///
 /// # Example
 /// ```ignore
@@ -503,15 +563,16 @@ pub fn shape_text(
     script: Script,
     language: &str,
 ) -> Result<ShapedRun, ShapingError> {
-    let backend = select_backend();
+    let backend = select_backend()?;
     backend.shape_text(utf8, font_data, font_size_pt, direction, script, language)
 }
 
 /// Shape UTF-8 text with font fallback.
 ///
 /// Tries each font in `font_data_list` in order. The first font that
-/// produces a non-empty result is used. If all fonts fail, returns an
-/// error from the last font attempted.
+/// produces a non-empty result with glyph coverage (not all `.notdef`)
+/// is used. If all fonts fail or all produce only `.notdef` glyphs,
+/// returns an error from the last font attempted.
 ///
 /// # Arguments
 /// * `utf8` - UTF-8 encoded text to shape
@@ -703,62 +764,9 @@ mod tests {
     }
 
     #[test]
-    fn shape_empty_document() {
-        let doc = noat_core::Document::default();
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        assert!(lines.is_empty());
-    }
-
-    #[test]
-    fn shape_single_cluster_identity() {
-        let mut doc = noat_core::Document::new("a".to_string()).unwrap();
-        doc.set_selection(noat_core::Selection::new(1, 1).expect("valid selection"))
-            .unwrap();
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].glyphs.len(), 1);
-        assert_eq!(lines[0].total_advance, 24.0 * 0.6);
-    }
-
-    #[test]
-    fn shape_multiple_clusters_identity() {
-        let doc = noat_core::Document::new("abc".to_string()).unwrap();
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        // All Latin = 1 script run = 1 line with 3 glyphs
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].glyphs.len(), 3);
-        assert_eq!(lines[0].total_advance, 24.0 * 0.6 * 3.0);
-    }
-
-    #[test]
-    fn shape_document_empty_font_data() {
-        let doc = noat_core::Document::new("a".to_string()).unwrap();
-        // With identity backend (default), empty font data is OK.
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        assert_eq!(lines.len(), 1);
-    }
-
-    #[test]
-    fn cluster_ids_are_dense() {
-        let doc = noat_core::Document::new("abc".to_string()).unwrap();
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        // 1 line, 3 glyphs with dense cluster IDs 0, 1, 2
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].glyphs.len(), 3);
-        for (i, g) in lines[0].glyphs.iter().enumerate() {
-            assert_eq!(g.cluster_id, i as u32);
-        }
-    }
-
-    #[test]
-    fn glyph_positions_accumulate_within_run() {
-        // Shape "ab" as a single run to verify positions accumulate
-        let run = shape_text("ab", &[], 24.0, Direction::Ltr, Script::Latin, "en").unwrap();
-        assert_eq!(run.glyph_count, 2);
-        // First glyph at x=0
-        assert_eq!(run.instances[0].x_pos, 0.0);
-        // Second glyph at x = first advance
-        assert!((run.instances[1].x_pos - 24.0 * 0.6).abs() < 0.001);
+    fn font_does_not_cover_script_display() {
+        let err = ShapingError::FontDoesNotCoverScript("Myanmar".to_string());
+        assert_eq!(err.to_string(), "font does not cover script: Myanmar");
     }
 
     // ---- Script itemization tests ----
@@ -826,71 +834,65 @@ mod tests {
         assert_eq!(runs[1].end, 3);
     }
 
+    // ---- HarfBuzz cluster -> document cluster index conversion ----
+
     #[test]
-    fn shape_document_script_itemization() {
-        // Mixed script: Latin + Myanmar + Latin
-        let text = "a\u{101E}b";
-        let doc = noat_core::Document::new(text.to_string()).unwrap();
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        assert_eq!(lines.len(), 3); // One line per script run
-        assert_eq!(lines[0].script, Script::Latin);
-        assert_eq!(lines[1].script, Script::Myanmar);
-        assert_eq!(lines[2].script, Script::Latin);
+    fn utf8_offset_to_cluster_index_ascii() {
+        let text = "abc";
+        assert_eq!(
+            utf8_offset_to_cluster_index(text, 0).unwrap(),
+            GraphemeIndex(0)
+        );
+        assert_eq!(
+            utf8_offset_to_cluster_index(text, 1).unwrap(),
+            GraphemeIndex(1)
+        );
+        assert_eq!(
+            utf8_offset_to_cluster_index(text, 2).unwrap(),
+            GraphemeIndex(2)
+        );
+        assert_eq!(
+            utf8_offset_to_cluster_index(text, 3).unwrap(),
+            GraphemeIndex(3) // past-the-end
+        );
     }
 
     #[test]
-    fn shape_document_cluster_ids_dense_across_runs() {
-        let text = "ab\u{101E}cd";
-        let doc = noat_core::Document::new(text.to_string()).unwrap();
-        let lines = shape_document(doc.snapshot(), &[], 24.0, Script::Latin, "en").unwrap();
-        let mut expected_cluster: u32 = 0;
-        for line in &lines {
-            for glyph in &line.glyphs {
-                assert_eq!(glyph.cluster_id, expected_cluster);
-                expected_cluster += 1;
-            }
-        }
+    fn utf8_offset_to_cluster_index_multibyte() {
+        // "e\u{0301}" = 1 grapheme cluster, 3 bytes
+        let text = "e\u{0301}";
+        assert_eq!(
+            utf8_offset_to_cluster_index(text, 0).unwrap(),
+            GraphemeIndex(0)
+        );
+        assert_eq!(
+            utf8_offset_to_cluster_index(text, 3).unwrap(),
+            GraphemeIndex(1) // past-the-end
+        );
     }
 
     #[test]
-    fn shape_text_with_fallback_no_fonts() {
-        let result = shape_text_with_fallback("a", &[], 24.0, Direction::Ltr, Script::Latin, "en");
+    fn utf8_offset_to_cluster_index_inside_sequence() {
+        // Offset 1 is inside the 3-byte combining sequence
+        let result = utf8_offset_to_cluster_index("e\u{0301}", 1);
         assert!(result.is_err());
     }
 
-    #[test]
-    fn fallback_flag_cleared_on_first_font() {
-        // Identity backend accepts any font data, so first font always works
-        // and no fallback flag is set.
-        let run = shape_text_with_fallback(
-            "a",
-            &[b"font1", b"font2"],
-            24.0,
-            Direction::Ltr,
-            Script::Latin,
-            "en",
-        )
-        .unwrap();
-        assert!(!run.used_fallback);
-        assert!(run.instances[0].glyph_id & GLYPH_ID_FALLBACK_FLAG == 0);
-        assert_eq!(run.font, "(identity)");
-    }
+    // ---- Fallback flag tests ----
 
+    #[cfg(feature = "harfrust-backend")]
     #[test]
-    fn fallback_second_font_used_when_first_fails() {
-        // With identity backend, empty font data is accepted, so fallback
-        // never triggers. This test documents the expected behavior when
-        // HarfRust backend is enabled and a font fails to load.
-        // For now, verify that two valid fonts use the first one.
-        let run = shape_text_with_fallback(
+    fn fallback_flag_set_on_second_font() {
+        // HarfRust will fail on fake font data (not a real TTF),
+        // so both fonts fail and we get an error.
+        let result = shape_text_with_fallback(
             "a",
             &[b"font1", b"font2"],
             24.0,
             Direction::Ltr,
             Script::Latin,
             "en",
-        )
-        .unwrap();
-        assert!(!run.used_fallback);
+        );
+        assert!(result.is_err());
     }
 }

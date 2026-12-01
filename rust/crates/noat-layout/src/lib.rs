@@ -581,14 +581,20 @@ mod tests {
         let ruled = RuledLineLayout::default();
         let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
         let doc = noat_core::Document::new("a".to_string()).unwrap();
-        let shaped = noat_shaping::shape_document(
-            doc.snapshot(),
-            &[],
-            24.0,
-            noat_shaping::Script::Latin,
-            "en",
-        )
-        .unwrap();
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: 14.4,
+            glyphs: vec![noat_shaping::GlyphInstance {
+                glyph_id: 0,
+                cluster_id: 0,
+                x_advance: 14.4,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 0.0,
+                y_pos: 0.0,
+            }],
+        }];
         let result = engine.layout(&shaped, doc.snapshot()).unwrap();
         assert_eq!(result.lines.len(), 1);
         assert_eq!(result.lines[0].baseline_y_mm, 25.4);
@@ -604,14 +610,20 @@ mod tests {
         let ruled = RuledLineLayout::default();
         let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
         let doc = noat_core::Document::new("a".to_string()).unwrap();
-        let shaped = noat_shaping::shape_document(
-            doc.snapshot(),
-            &[],
-            24.0,
-            noat_shaping::Script::Latin,
-            "en",
-        )
-        .unwrap();
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: 14.4,
+            glyphs: vec![noat_shaping::GlyphInstance {
+                glyph_id: 0,
+                cluster_id: 0,
+                x_advance: 14.4,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 40.0,
+                y_pos: 0.0,
+            }],
+        }];
         let result = engine.layout(&shaped, doc.snapshot()).unwrap();
         let sel = noat_core::Selection::new(0, 0).unwrap();
         let pos = engine.cursor_position_mm(&result, &sel);

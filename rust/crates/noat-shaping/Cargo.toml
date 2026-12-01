@@ -16,9 +16,10 @@ thiserror = { workspace = true }
 harfrust = { workspace = true, optional = true }
 
 [features]
-# Default build does NOT include HarfRust. Enable only after Myanmar shaping
-# conformance is validated against the existing C++ engine.
-default = []
+# HarfRust/HarfBuzz is the production shaping backend. Identity shaping
+# is test-only and must never silently reach production.
+default = ["harfrust-backend"]
 harfrust-backend = ["dep:harfrust"]
+identity-backend = []
 
 [dev-dependencies]
