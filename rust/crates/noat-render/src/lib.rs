@@ -483,6 +483,24 @@ impl Default for ParamsUniform {
 }
 
 /// A positioned glyph instance for SDF rendering.
+///
+/// Layout matches the `SdfGlyphInstance` struct in `noat-font`.
+/// All fields are f32 and the struct is `#[repr(C)]` for safe `bytemuck`
+/// casting to GPU instance buffer.
+///
+/// Field order (12 fields, 48 bytes):
+///   0: pos_x   - glyph X position in pixels
+///   1: pos_y   - glyph Y position in pixels
+///   2: scale_x - glyph X scale
+///   3: scale_y - glyph Y scale
+///   4: color_r - color R (0..1)
+///   5: color_g - color G (0..1)
+///   6: color_b - color B (0..1)
+///   7: color_a - color A (0..1)
+///   8: rotation - rotation angle (radians)
+///   9: cluster_id - grapheme cluster ID
+///   10: pad0   - padding
+///   11: pad1   - padding
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SdfGlyphInstance {
@@ -490,15 +508,14 @@ pub struct SdfGlyphInstance {
     pub pos_y: f32,
     pub scale_x: f32,
     pub scale_y: f32,
-    pub rotation: f32,
     pub color_r: f32,
     pub color_g: f32,
     pub color_b: f32,
     pub color_a: f32,
+    pub rotation: f32,
     pub cluster_id: f32,
     pub pad0: f32,
     pub pad1: f32,
-    pub pad2: f32,
 }
 
 // ===========================================================================
@@ -721,7 +738,6 @@ impl TextGeometry {
                         cluster_id: g.cluster_id as f32,
                         pad0: 0.0,
                         pad1: 0.0,
-                        pad2: 0.0,
                     }
                 })
                 .collect();

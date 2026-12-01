@@ -332,18 +332,21 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val gx = lineX
                 val gy = baselineY - ah
 
+                // 12-float glyph instance, matching Rust SdfGlyphInstance:
+                // [pos_x, pos_y, scale_x, scale_y, color_r, color_g, color_b, color_a,
+                //  rotation, cluster_id, pad0, pad1]
                 instances += gx
                 instances += gy
                 instances += aw
                 instances += ah
-                instances += ax
-                instances += ay
-                instances += aw
-                instances += ah
-                instances += gid.toFloat()
+                instances += 0f // color_r
+                instances += 0f // color_g
+                instances += 0f // color_b
+                instances += 1f // color_a
+                instances += 0f // rotation
                 instances += shapedClusterIds[clusterIdx].toFloat()
-                instances += 0f
-                instances += 0f
+                instances += 0f // pad0
+                instances += 0f // pad1
 
                 lineX += clusterAdvance
                 clusterIdx++
@@ -361,7 +364,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) {
         val surface = holder.surface
         if (surface.isValid) {
-            paperLib.paperInitWithSurface(surface)
+            val initOk = paperLib.paperInitWithSurface(surface)
+            if (!initOk) {
+                Log.e("NOAT/IME", "Failed to initialize native renderer")
+            }
             paperLib.paperSetSize(DefaultPaperSizeId)
         }
         startRenderLoop()

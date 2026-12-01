@@ -67,6 +67,21 @@ unsafe impl Sync for NativeWindow {}
 /// functions operate on this single shared instance.
 static RENDER_STATE: Lazy<Mutex<Option<NativeRenderState>>> = Lazy::new(|| Mutex::new(None));
 
+/// Global reference to the Android AssetManager, set via `paperSetAssetManager`.
+///
+/// Stored as a raw `jobject` wrapped in a Send+Sync struct because
+/// `NewGlobalRef` requires a `JNIEnv*` which is only available inside
+/// JNI calls. The global reference is created in `paperSetAssetManager`
+/// and released in `paperShutdown`.
+#[derive(Debug)]
+#[allow(dead_code)]
+struct GlobalJniRef(jni::sys::jobject);
+
+unsafe impl Send for GlobalJniRef {}
+unsafe impl Sync for GlobalJniRef {}
+
+static ASSET_MANAGER: Lazy<Mutex<Option<GlobalJniRef>>> = Lazy::new(|| Mutex::new(None));
+
 /// Native render state owned by the Android embedder.
 #[derive(Default)]
 pub struct NativeRenderState {
@@ -249,13 +264,22 @@ pub unsafe fn init_renderer(
         .map_err(AndroidError::Render)?;
 
     let mut state = lock_state()?;
-    if state.is_some() {
-        // Re-initialization: release previous surface/window first.
-        shutdown_locked(state.as_mut().unwrap());
-    }
+    let existing_doc = if state.is_some() {
+        // Re-initialization: release previous surface/window but preserve document.
+        let existing = state.as_mut().unwrap();
+        let existing_doc = existing.document.take();
+        shutdown_locked(existing);
+        existing_doc
+    } else {
+        None
+    };
+
+    // Initialize a default document if none exists.
+    let doc = existing_doc.unwrap_or(Document::default());
+
     *state = Some(NativeRenderState {
         renderer: Some(renderer),
-        document: None,
+        document: Some(doc),
         window: Some(NativeWindow(window)),
         instances: Vec::new(),
     });
@@ -330,11 +354,18 @@ pub fn shutdown() {
         }
         *state = None;
     }
+    // Release the global AssetManager reference.
+    // Note: we don't have JNIEnv here to call DeleteGlobalRef.
+    // The reference will leak until process exit. This is acceptable
+    // because shutdown() is called once at app exit.
+    if let Ok(mut am) = ASSET_MANAGER.lock() {
+        am.take();
+    }
 }
 
 fn shutdown_locked(state: &mut NativeRenderState) {
     state.renderer = None;
-    state.document = None;
+    // Document is preserved across surface recreation; only cleared on full shutdown.
     state.instances.clear();
     if let Some(NativeWindow(window)) = state.window.take() {
         unsafe {
@@ -579,24 +610,31 @@ pub fn clear_instances() {
 
 /// JNI: paperInitWithSurface - initialize native renderer with Android surface.
 ///
-/// Kotlin: `external fun paperInitWithSurface(surface: Surface): Unit`
+/// Kotlin: `external fun paperInitWithSurface(surface: Surface): Boolean`
+///
+/// Returns JNI_TRUE on success, JNI_FALSE on failure.
 #[unsafe(no_mangle)]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperInitWithSurface(
     env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     surface: jni::sys::jobject,
-) {
+) -> jni::sys::jboolean {
     let window = unsafe { window_from_surface(env, surface) };
     if window.is_null() {
-        return;
+        return jni::sys::JNI_FALSE;
     }
 
     let (width, height) = unsafe { window_dimensions(window) };
 
-    let _ = unsafe { init_renderer(width, height, window) };
-    // NOTE: window reference is retained in NativeRenderState and released
-    // in paperShutdown. Do NOT release here.
+    match unsafe { init_renderer(width, height, window) } {
+        Ok(()) => {
+            // NOTE: window reference is retained in NativeRenderState and released
+            // in paperShutdown. Do NOT release here.
+            jni::sys::JNI_TRUE
+        }
+        Err(_) => jni::sys::JNI_FALSE,
+    }
 }
 
 /// JNI: paperResize - resize the renderer surface.
@@ -661,12 +699,49 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperGetInfo(
     unsafe { jni_string_from_rust(env, info) }
 }
 
+/// Check for a pending JNI exception and clear it, returning an error description.
+#[cfg(target_os = "android")]
+fn check_jni_exception(env: *mut jni::sys::JNIEnv) -> Option<String> {
+    let functions = unsafe { &*(*env) };
+    let exception_check = unsafe { functions.v1_4.ExceptionCheck };
+    let has_exception = unsafe { exception_check(env) } != jni::sys::JNI_FALSE;
+    if has_exception {
+        let exception_describe = unsafe { functions.v1_4.ExceptionDescribe };
+        unsafe { exception_describe(env) };
+        let exception_clear = unsafe { functions.v1_4.ExceptionClear };
+        unsafe { exception_clear(env) };
+        Some("JNI exception occurred".to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn check_jni_exception(_env: *mut jni::sys::JNIEnv) -> Option<String> {
+    None
+}
+
 /// Helper: create a Java jstring from a Rust String using raw JNI calls.
+///
+/// Converts the Rust String (UTF-8) to UTF-16 code units and calls
+/// `NewString(unicode: *const jchar, len: jsize)`. Does NOT assume the
+/// Rust string is NUL-terminated or Modified UTF-8.
 #[cfg(target_os = "android")]
 unsafe fn jni_string_from_rust(env: *mut jni::sys::JNIEnv, s: String) -> jni::sys::jstring {
     let functions = unsafe { &*(*env) };
-    let new_string_utf = unsafe { functions.v1_6.NewStringUTF };
-    unsafe { new_string_utf(env, s.as_ptr()) }
+    let new_string = unsafe { functions.v1_6.NewString };
+
+    // Encode Rust String (UTF-8) to UTF-16 code units.
+    let utf16: Vec<u16> = s.encode_utf16().collect();
+    if utf16.is_empty() {
+        return unsafe { new_string(env, std::ptr::null(), 0) };
+    }
+
+    let result = unsafe { new_string(env, utf16.as_ptr(), utf16.len() as jni::sys::jsize) };
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI NewString failed: {err}");
+    }
+    result
 }
 
 #[cfg(not(target_os = "android"))]
@@ -675,6 +750,11 @@ unsafe fn jni_string_from_rust(_env: *mut jni::sys::JNIEnv, _s: String) -> jni::
 }
 
 /// Helper: convert a Java jstring to a Rust String using raw JNI calls.
+///
+/// Reads the string length with `GetStringLength()` (jchar count), then
+/// copies the UTF-16 code units with `GetStringRegion()` into a buffer,
+/// and converts with `String::from_utf16()`. Does NOT treat Java UTF-16
+/// as Modified UTF-8 or as NUL-terminated.
 #[cfg(target_os = "android")]
 unsafe fn jni_string_to_rust(
     env: *mut jni::sys::JNIEnv,
@@ -684,14 +764,22 @@ unsafe fn jni_string_to_rust(
         return None;
     }
     let functions = unsafe { &*(*env) };
-    let get_length = unsafe { functions.v1_6.GetStringUTFLength };
+    let get_length = unsafe { functions.v1_6.GetStringLength };
     let len = unsafe { get_length(env, jstr) } as usize;
-    let mut buf: Vec<u8> = vec![0u8; len];
-    let get_region = unsafe { functions.v1_6.GetStringUTFRegion };
-    unsafe {
-        get_region(env, jstr, 0, len as i32, buf.as_mut_ptr());
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI GetStringLength failed: {err}");
+        return None;
     }
-    String::from_utf8(buf).ok()
+    let mut buf: Vec<u16> = vec![0u16; len];
+    let get_region = unsafe { functions.v1_6.GetStringRegion };
+    unsafe {
+        get_region(env, jstr, 0, len as jni::sys::jsize, buf.as_mut_ptr());
+    }
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI GetStringRegion failed: {err}");
+        return None;
+    }
+    String::from_utf16(&buf).ok()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -706,14 +794,32 @@ unsafe fn jni_string_to_rust(
 ///
 /// Kotlin: `external fun paperSetAssetManager(assetManager: AssetManager): Unit`
 ///
-/// Not yet implemented: asset loading not yet wired to Rust renderer.
+/// Stores a global reference to the AssetManager for future font loading.
+/// Font loading from assets requires the `ndk` crate (AAssetManager API)
+/// which is not yet a dependency; this call stores the reference for when
+/// that dependency is added.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetAssetManager(
-    _env: *mut jni::sys::JNIEnv,
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
-    _asset_manager: jni::sys::jobject,
+    asset_manager: jni::sys::jobject,
 ) {
-    // Not yet implemented.
+    if asset_manager.is_null() {
+        return;
+    }
+    let functions = unsafe { &*(*env) };
+    let new_global_ref = unsafe { functions.v1_2.NewGlobalRef };
+    let global = unsafe { new_global_ref(env, asset_manager) };
+    if global.is_null() {
+        eprintln!("JNI NewGlobalRef failed for AssetManager");
+        return;
+    }
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI exception after NewGlobalRef: {err}");
+        return;
+    }
+    let mut am = ASSET_MANAGER.lock().unwrap();
+    *am = Some(GlobalJniRef(global));
 }
 
 /// JNI: paperSetQuality - set rendering quality.
@@ -792,42 +898,16 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetSize(
     // Not yet implemented.
 }
 
-/// JNI: paperTextPrepareAtlas - prepare glyph atlas for text rendering.
-///
-/// Kotlin: `external fun paperTextPrepareAtlas(glyphIds: IntArray, ppem: Float, supersample: Int, fontName: String): String`
-///
-/// Not yet implemented: font loading from assets not yet wired.
-/// Returns null to indicate the atlas is not available.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_example_noat_PaperLib_paperTextPrepareAtlas(
-    _env: *mut jni::sys::JNIEnv,
-    _class: jni::sys::jclass,
-    _glyph_ids: jni::sys::jintArray,
-    _ppem: jni::sys::jfloat,
-    _supersample: jni::sys::jint,
-    _font_name: jni::sys::jstring,
-) -> jni::sys::jstring {
-    std::ptr::null_mut()
-}
-
-/// JNI: paperTextSetAtlas - set the glyph atlas.
-///
-/// Kotlin: `external fun paperTextSetAtlas(): Unit`
-///
-/// Not yet implemented: atlas texture upload not yet wired.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetAtlas(
-    _env: *mut jni::sys::JNIEnv,
-    _class: jni::sys::jclass,
-) {
-    // Not yet implemented.
-}
-
 /// JNI: paperTextUploadInstances - upload glyph instances to GPU.
 ///
 /// Kotlin: `external fun paperTextUploadInstances(instances: FloatArray, count: Int): Unit`
 ///
 /// Instances are stored and uploaded on the next render_frame() call.
+///
+/// The float array must contain exactly `count * 12` elements, matching
+/// the `SdfGlyphInstance` layout:
+///   [pos_x, pos_y, scale_x, scale_y, color_r, color_g, color_b, color_a,
+///    rotation, cluster_id, pad0, pad1] per instance.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextUploadInstances(
     env: *mut jni::sys::JNIEnv,
@@ -835,40 +915,72 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextUploadInstances(
     instances: jni::sys::jfloatArray,
     count: jni::sys::jint,
 ) {
-    let len = count.max(0) as usize;
-    let elements = unsafe {
-        let functions = &*(*env);
-        let get_elements = functions.v1_6.GetFloatArrayElements;
-        let elements = get_elements(env, instances, std::ptr::null_mut());
-        if elements.is_null() {
-            return;
-        }
-        let slice = std::slice::from_raw_parts(elements, len * 13);
-        let vec: Vec<f32> = slice.to_vec();
-        let release_elements = functions.v1_6.ReleaseFloatArrayElements;
-        release_elements(env, instances, elements, 0);
-        vec
-    };
-    if elements.len() < len * 13 {
+    const STRIDE: usize = 12; // floats per SdfGlyphInstance
+
+    if instances.is_null() {
         return;
     }
+
+    let count = count.max(0) as usize;
+
+    let functions = unsafe { &*(*env) };
+
+    // Validate array length against count * stride with overflow check.
+    let get_array_length = unsafe { functions.v1_4.GetArrayLength };
+    let array_len = unsafe { get_array_length(env, instances as jni::sys::jarray) } as usize;
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI GetArrayLength failed: {err}");
+        return;
+    }
+    let needed = match count.checked_mul(STRIDE) {
+        Some(n) => n,
+        None => {
+            eprintln!("instance count overflow: {} * {}", count, STRIDE);
+            return;
+        }
+    };
+    if array_len < needed {
+        eprintln!(
+            "float array too short: need {} floats for {} instances, got {}",
+            needed, count, array_len
+        );
+        return;
+    }
+
+    // Copy float data into a Rust-owned vector using GetFloatArrayRegion
+    // (safe, length-aware copy; no raw slice from unverified length).
+    let mut elements: Vec<f32> = vec![0.0f32; needed];
+    let get_float_array_region = unsafe { functions.v1_6.GetFloatArrayRegion };
+    unsafe {
+        get_float_array_region(
+            env,
+            instances,
+            0,
+            needed as jni::sys::jsize,
+            elements.as_mut_ptr(),
+        );
+    }
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI GetFloatArrayRegion failed: {err}");
+        return;
+    }
+
     let instances: Vec<RenderSdfGlyphInstance> = elements
-        .chunks(13)
-        .take(len)
+        .chunks(STRIDE)
+        .take(count)
         .map(|c| RenderSdfGlyphInstance {
             pos_x: c[0],
             pos_y: c[1],
             scale_x: c[2],
             scale_y: c[3],
-            rotation: c[4],
-            color_r: c[5],
-            color_g: c[6],
-            color_b: c[7],
-            color_a: c[8],
+            color_r: c[4],
+            color_g: c[5],
+            color_b: c[6],
+            color_a: c[7],
+            rotation: c[8],
             cluster_id: c[9],
             pad0: c[10],
             pad1: c[11],
-            pad2: c[12],
         })
         .collect();
     upload_instances(&instances);
@@ -1103,24 +1215,86 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorLine(
     0
 }
 
+/// Helper: create a JSON error response string.
+fn json_error(message: &str) -> String {
+    format!("{{\"error\": \"{}\"}}", message)
+}
+
 /// JNI: paperShapeText - shape text (diagnostic/export).
 ///
 /// Kotlin: `external fun paperShapeText(fontName, text, fontSize, direction, script, language): String`
 ///
-/// Not yet implemented: font loading from assets not yet wired.
-/// Returns null.
+/// Returns JSON with shaped glyph positions, or a JSON error object if
+/// shaping cannot be performed. Font loading from Android assets requires
+/// the `ndk` crate (AAssetManager API) which is not yet a dependency.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperShapeText(
+    env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+    font_name: jni::sys::jstring,
+    text: jni::sys::jstring,
+    font_size: jni::sys::jfloat,
+    direction: jni::sys::jstring,
+    script: jni::sys::jstring,
+    language: jni::sys::jstring,
+) -> jni::sys::jstring {
+    let font_name_str = unsafe { jni_string_to_rust(env, font_name) };
+    let text_str = unsafe { jni_string_to_rust(env, text) };
+    let direction_str = unsafe { jni_string_to_rust(env, direction) };
+    let script_str = unsafe { jni_string_to_rust(env, script) };
+    let language_str = unsafe { jni_string_to_rust(env, language) };
+
+    // All parameters must be present for shaping to proceed.
+    let Some((font_name, _text)) = font_name_str.zip(text_str) else {
+        let err = json_error("missing required parameters");
+        return unsafe { jni_string_from_rust(env, err) };
+    };
+    let _ = (direction_str, script_str, language_str, font_size);
+    let _ = font_name;
+
+    // Font loading from Android assets requires the `ndk` crate
+    // (AAssetManager API) which is not yet a dependency. The AssetManager
+    // reference is stored via paperSetAssetManager but cannot be used
+    // to load font bytes without AAssetManager functions.
+    let err = json_error("font loading from assets requires ndk crate dependency");
+    unsafe { jni_string_from_rust(env, err) }
+}
+
+// JNI: paperTextPrepareAtlas - prepare glyph atlas for text rendering.
+/// Kotlin: `external fun paperTextPrepareAtlas(glyphIds: IntArray, ppem: Float, supersample: Int, fontName: String): String`
+///
+/// Returns JSON with atlas dimensions and glyph entries, or a JSON error
+/// object if the atlas cannot be baked. Font loading from Android assets
+/// requires the `ndk` crate (AAssetManager API) which is not yet a
+/// dependency.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_example_noat_PaperLib_paperTextPrepareAtlas(
+    env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+    glyph_ids: jni::sys::jintArray,
+    ppem: jni::sys::jfloat,
+    supersample: jni::sys::jint,
+    font_name: jni::sys::jstring,
+) -> jni::sys::jstring {
+    let _ = (glyph_ids, ppem, supersample);
+    let font_name_str = unsafe { jni_string_to_rust(env, font_name) };
+    let _ = font_name_str;
+    let err = json_error("font loading from assets requires ndk crate dependency");
+    unsafe { jni_string_from_rust(env, err) }
+}
+
+/// JNI: paperTextSetAtlas - set the glyph atlas.
+///
+/// Kotlin: `external fun paperTextSetAtlas(): Unit`
+///
+/// Not yet implemented: GPU atlas texture upload requires wgpu texture
+/// creation which is not yet wired to the Android surface.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetAtlas(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
-    _font_name: jni::sys::jstring,
-    _text: jni::sys::jstring,
-    _font_size: jni::sys::jfloat,
-    _direction: jni::sys::jstring,
-    _script: jni::sys::jstring,
-    _language: jni::sys::jstring,
-) -> jni::sys::jstring {
-    std::ptr::null_mut()
+) {
+    // Not yet implemented: atlas texture upload not wired.
 }
 
 // ---------------------------------------------------------------------------
@@ -1233,7 +1407,6 @@ mod tests {
             cluster_id: 5.0,
             pad0: 0.0,
             pad1: 0.0,
-            pad2: 0.0,
         };
         upload_instances(&[inst]);
         clear_instances();

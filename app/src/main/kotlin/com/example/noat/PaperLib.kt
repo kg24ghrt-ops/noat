@@ -15,7 +15,7 @@ import android.view.Surface
  */
 class PaperLib {
     // ---- Lifecycle ----
-    external fun paperInitWithSurface(surface: Surface): Unit
+    external fun paperInitWithSurface(surface: Surface): Boolean
     external fun paperResize(width: Int, height: Int): Unit
     external fun paperRenderFrame(): Unit
     /** Advances the caret blink clock; returns true if the caret is currently visible. */

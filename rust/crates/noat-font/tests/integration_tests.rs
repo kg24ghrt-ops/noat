@@ -292,6 +292,7 @@ fn sdf_instance_from_layout_metrics() {
         0.0,   // color_g
         0.0,   // color_b
         1.0,   // color_a
+        0.0,   // rotation
         0,     // cluster_id
     );
 
@@ -306,7 +307,7 @@ fn sdf_instance_from_layout_metrics() {
 #[test]
 fn sdf_instance_myanmar_cluster() {
     // Myanmar stacked glyph: cluster_id maps to the grapheme cluster.
-    let inst = SdfGlyphInstance::new(40.0, 30.0, 1.2, 1.2, 0.0, 0.0, 0.0, 1.0, 7);
+    let inst = SdfGlyphInstance::new(40.0, 30.0, 1.2, 1.2, 0.0, 0.0, 0.0, 1.0, 0.0, 7);
 
     assert_eq!(inst.cluster_id, 7.0);
     assert_eq!(inst.scale_x, 1.2);
