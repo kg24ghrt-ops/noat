@@ -527,6 +527,7 @@ dependencies = [
  "bytemuck",
  "log",
  "noat-core",
+ "noat-layout",
  "thiserror",
  "wgpu",
 ]

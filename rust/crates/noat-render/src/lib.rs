@@ -272,6 +272,292 @@ impl Renderer {
     }
 }
 
+// ===========================================================================
+// Glyph atlas interface (CPU-side tracking; GPU allocation in later phase)
+// ===========================================================================
+
+/// A single entry in the SDF glyph atlas.
+///
+/// Each distinct glyph ID gets one atlas entry. Myanmar stacks and marks
+/// become atlas entries keyed by glyph ID, so deformation operates at
+/// the cluster level (all glyphs in a cluster share the same entry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphAtlasEntry {
+    pub glyph_id: u32,
+    pub atlas_x: u16,
+    pub atlas_y: u16,
+    pub atlas_w: u16,
+    pub atlas_h: u16,
+    /// Bearing (left side bearing) in font units.
+    pub bearing_x: i16,
+    pub bearing_y: i16,
+    /// Advance width in font units.
+    pub advance: i16,
+}
+
+/// SDF glyph atlas: tracks which glyphs have been baked into the atlas.
+///
+/// The actual GPU texture allocation happens in a later phase when wgpu
+/// device resources are created. This CPU-side structure tracks which
+/// glyph IDs have atlas entries and their rectangular regions.
+#[derive(Debug, Clone, Default)]
+pub struct GlyphAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub entries: Vec<GlyphAtlasEntry>,
+    pub next_x: u16,
+    pub next_y: u16,
+    pub row_height: u16,
+}
+
+impl GlyphAtlas {
+    /// Create a new empty atlas.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            entries: Vec::new(),
+            next_x: 0,
+            next_y: 0,
+            row_height: 0,
+        }
+    }
+
+    /// Look up an atlas entry by glyph ID.
+    pub fn find(&self, glyph_id: u32) -> Option<GlyphAtlasEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.glyph_id == glyph_id)
+            .copied()
+    }
+
+    /// Add a new glyph entry to the atlas using simple row packing.
+    ///
+    /// Returns `None` if the glyph doesn't fit in the remaining space
+    /// (atlas needs to grow or be re-packed).
+    pub fn add(
+        &mut self,
+        glyph_id: u32,
+        w: u16,
+        h: u16,
+        bearing_x: i16,
+        bearing_y: i16,
+        advance: i16,
+    ) -> Option<GlyphAtlasEntry> {
+        // Check if already exists.
+        if self.entries.iter().any(|e| e.glyph_id == glyph_id) {
+            return self
+                .entries
+                .iter()
+                .find(|e| e.glyph_id == glyph_id)
+                .copied();
+        }
+
+        // Simple row packing: wrap to next row if current glyph doesn't fit.
+        if self.next_x as u32 + w as u32 > self.width {
+            self.next_x = 0;
+            self.next_y = self.next_y.saturating_add(self.row_height);
+            self.row_height = 0;
+        }
+
+        if self.next_y as u32 + h as u32 > self.height {
+            return None; // Atlas full
+        }
+
+        let entry = GlyphAtlasEntry {
+            glyph_id,
+            atlas_x: self.next_x,
+            atlas_y: self.next_y,
+            atlas_w: w,
+            atlas_h: h,
+            bearing_x,
+            bearing_y,
+            advance,
+        };
+
+        self.next_x = self.next_x.saturating_add(w);
+        self.row_height = self.row_height.max(h);
+        self.entries.push(entry);
+
+        Some(entry)
+    }
+
+    /// Number of unique glyphs in the atlas.
+    pub fn glyph_count(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+// ===========================================================================
+// Text geometry: CPU-side text ready for GPU upload
+// ===========================================================================
+
+/// Text geometry for a single line, ready to be uploaded to a GPU
+/// instance buffer.
+#[derive(Debug, Clone)]
+pub struct LineGeometry {
+    pub line_index: u32,
+    pub baseline_y_mm: f32,
+    pub instances: Vec<SdfGlyphInstance>,
+}
+
+/// Text geometry for an entire layout result.
+#[derive(Debug, Clone, Default)]
+pub struct TextGeometry {
+    pub lines: Vec<LineGeometry>,
+    pub total_lines: u32,
+    pub total_instances: u32,
+}
+
+impl TextGeometry {
+    /// Create empty text geometry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Build from a [`LayoutResult`], converting `GlyphInstance` to
+    /// `SdfGlyphInstance` for GPU upload.
+    pub fn from_layout(layout: &noat_layout::LayoutResult) -> Self {
+        let mut lines = Vec::new();
+        let mut total_instances: u32 = 0;
+
+        for line in &layout.lines {
+            let instances: Vec<SdfGlyphInstance> = line
+                .glyphs
+                .iter()
+                .map(|g| SdfGlyphInstance {
+                    pos_x: g.x_pos,
+                    pos_y: g.y_pos,
+                    scale_x: g.x_advance / g.x_advance.max(0.001),
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    color_r: g.x_offset.abs() / 255.0, // placeholder
+                    color_g: g.y_offset.abs() / 255.0, // placeholder
+                    color_b: 0.0,
+                    color_a: 1.0,
+                    cluster_id: g.cluster_id as f32,
+                    pad0: 0.0,
+                    pad1: 0.0,
+                    pad2: 0.0,
+                })
+                .collect();
+
+            total_instances += instances.len() as u32;
+
+            lines.push(LineGeometry {
+                line_index: line.line_index,
+                baseline_y_mm: line.baseline_y_mm,
+                instances,
+            });
+        }
+
+        Self {
+            lines,
+            total_lines: layout.lines.len() as u32,
+            total_instances,
+        }
+    }
+}
+
+// ===========================================================================
+// Dirty region tracking
+// ===========================================================================
+
+/// A dirty rectangular region in document space (cluster coordinates).
+///
+/// Used for incremental dirty-rect baking: only dirty regions are
+/// re-shaped and re-uploaded, not the entire document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyRegion {
+    pub start_cluster: u32,
+    pub end_cluster: u32, // exclusive
+    pub revision: u64,
+}
+
+/// Tracks dirty regions for incremental rendering.
+///
+/// When text is edited, the affected cluster range is marked dirty.
+/// The render loop only re-processes dirty regions and then clears them.
+#[derive(Debug, Clone, Default)]
+pub struct DirtyRegionTracker {
+    pub regions: Vec<DirtyRegion>,
+    pub last_revision: u64,
+}
+
+impl DirtyRegionTracker {
+    /// Create a new empty tracker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mark a cluster range as dirty for the given revision.
+    pub fn mark_dirty(&mut self, start_cluster: u32, end_cluster: u32, revision: u64) {
+        self.regions.push(DirtyRegion {
+            start_cluster,
+            end_cluster,
+            revision,
+        });
+        self.last_revision = revision;
+    }
+
+    /// Check if a given cluster is in any dirty region.
+    pub fn is_dirty(&self, cluster: u32) -> bool {
+        self.regions
+            .iter()
+            .any(|r| cluster >= r.start_cluster && cluster < r.end_cluster)
+    }
+
+    /// Take all dirty regions and clear the tracker.
+    pub fn take_dirty_regions(&mut self) -> Vec<DirtyRegion> {
+        std::mem::take(&mut self.regions)
+    }
+
+    /// Number of pending dirty regions.
+    pub fn dirty_region_count(&self) -> usize {
+        self.regions.len()
+    }
+}
+
+// ===========================================================================
+// Render resources (GPU resources placeholder)
+// ===========================================================================
+
+/// GPU resource handles owned by the renderer.
+///
+/// Actual wgpu device, queue, buffers, textures, and pipelines are
+/// created in a later phase when wgpu device initialization is wired up.
+/// This struct owns the lifecycle of all GPU resources.
+#[derive(Debug, Clone, Default)]
+pub struct RenderResources {
+    pub vertex_buffer_bytes: usize,
+    pub instance_buffer_bytes: usize,
+    pub atlas_texture_bytes: usize,
+    pub pipeline_created: bool,
+    pub resources_dirty: bool,
+}
+
+impl RenderResources {
+    /// Create empty render resources.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mark resources as needing re-upload.
+    pub fn mark_dirty(&mut self) {
+        self.resources_dirty = true;
+    }
+
+    /// Mark resources as clean (uploaded).
+    pub fn mark_clean(&mut self) {
+        self.resources_dirty = false;
+    }
+
+    /// Whether resources need re-upload.
+    pub fn is_dirty(&self) -> bool {
+        self.resources_dirty
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
