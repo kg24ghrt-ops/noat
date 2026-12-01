@@ -13,3 +13,4 @@ noat-core = { workspace = true }
 noat-layout = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true }

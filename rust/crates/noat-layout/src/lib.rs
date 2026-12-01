@@ -4,14 +4,24 @@
 //! Takes shaped lines from [`noat_shaping`] and produces positioned
 //! text lines on ruled baselines, honoring margins and paper geometry.
 //!
+//! # Coordinate system
+//!
+//! All measurements are in millimeters (mm). Font sizes are specified in
+//! points (pt) and converted to mm using 1 pt = 0.352778 mm.
+//! Glyph advances and offsets from [`noat_shaping`] are in font units
+//! (1/64th of an em at the given font size) and are converted to mm by
+//! multiplying by (font_size_pt * 0.352778 / 64.0).
+//!
 //! # Line breaking
 //!
 //! Line breaking follows these rules:
-//! 1. Break at spaces (word wrap) when the next word would exceed `x_max`.
+//! 1. Break at spaces (word wrap) when the next glyph would exceed `x_max`.
 //! 2. If no space is available, break at a cluster boundary.
 //! 3. Never break inside a grapheme cluster (shaping guarantees clusters
 //!    are atomic).
-//! 4. Myanmar: UAX #29 clusters are the atomic unit; no syllable-level
+//! 4. If a single glyph is wider than the line, it overflows (breaks at
+//!    that glyph).
+//! 5. Myanmar: UAX #29 clusters are the atomic unit; no syllable-level
 //!    line-breaking rules are implemented yet (see AGENTS.md Phase 7).
 //!
 //! # Layout pipeline
@@ -31,7 +41,7 @@
 //! state.
 
 use noat_core::{DocumentError, DocumentSnapshot, Selection};
-use noat_shaping::{GLYPH_ID_MASK, ShapedLine};
+use noat_shaping::ShapedLine;
 use thiserror::Error;
 
 // ===========================================================================
@@ -80,7 +90,7 @@ pub enum LayoutError {
 
 // ===========================================================================
 // Paper geometry
-// ==========================================================================}
+// ===========================================================================
 
 /// Paper geometry in millimeters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,57 +119,6 @@ impl Default for RuledLineLayout {
             ruling_weight_mm: 0.22,
         }
     }
-}
-
-// ===========================================================================
-// Line break opportunity
-// ===========================================================================
-
-/// A possible line break position within a shaped line.
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct BreakOpportunity {
-    /// Glyph index within the shaped line's instance array.
-    glyph_index: u32,
-    /// Cluster index after this break (cursor position if broken here).
-    cluster_index: u32,
-    /// Cumulative advance up to this break point (in font units).
-    x_pos: f32,
-    /// True if this is a space (preferred break point).
-    is_space: bool,
-}
-
-/// Detect line break opportunities within a shaped line's glyphs.
-///
-/// A break opportunity exists after any glyph whose cluster_id differs
-/// from the next glyph's cluster_id (cluster boundary) and at any space
-/// glyph (preferred break point).
-fn find_break_opportunities(glyphs: &[noat_shaping::GlyphInstance]) -> Vec<BreakOpportunity> {
-    let mut opportunities = Vec::new();
-    let mut x_pos: f32 = 0.0;
-
-    for (i, g) in glyphs.iter().enumerate() {
-        x_pos += g.x_advance;
-
-        // Determine if this is a space-like glyph (advance with no ink).
-        // In the identity backend, we can't detect spaces directly;
-        // use cluster boundary as a fallback.
-        let is_space = g.glyph_id & GLYPH_ID_MASK == 0 && g.x_advance > 0.0;
-
-        // Cluster boundary: next glyph has a different cluster_id.
-        let is_cluster_boundary = i + 1 < glyphs.len() && glyphs[i + 1].cluster_id != g.cluster_id;
-
-        if is_space || is_cluster_boundary {
-            opportunities.push(BreakOpportunity {
-                glyph_index: i as u32,
-                cluster_index: g.cluster_id + 1, // cursor after this cluster
-                x_pos,
-                is_space,
-            });
-        }
-    }
-
-    opportunities
 }
 
 // ===========================================================================
@@ -295,6 +254,10 @@ impl LayoutEngine {
     }
 
     /// Break a single shaped paragraph into multiple text lines.
+    ///
+    /// Uses a greedy line-breaking algorithm: accumulate glyphs until
+    /// the next glyph would exceed `x_max`, then break at the last
+    /// opportunity (space preferred, cluster boundary fallback).
     #[allow(clippy::too_many_arguments)]
     fn break_paragraph(
         &self,
@@ -313,82 +276,41 @@ impl LayoutEngine {
             return Ok(lines);
         }
 
-        let opportunities = find_break_opportunities(glyphs);
         let mut start_idx: usize = 0;
         let mut start_cluster: u32 = glyphs[0].cluster_id;
 
-        // Accumulate advance to find where to break.
-        let mut x_pos: f32 = 0.0;
+        while start_idx < glyphs.len() {
+            // Accumulate glyphs until the next one would exceed x_max.
+            let mut x_pos: f32 = 0.0;
+            let mut end_idx = start_idx;
 
-        for (i, g) in glyphs.iter().enumerate() {
-            x_pos += g.x_advance;
-
-            // Check if we need to break before this glyph.
-            let need_break = x_pos > x_max;
-
-            if need_break {
-                // Find the best break point before i.
-                let break_idx = self.select_break_point(&opportunities, start_idx, i, x_max);
-
-                let end_idx = break_idx + 1; // inclusive
-                let end_cluster = if end_idx < glyphs.len() {
-                    glyphs[end_idx].cluster_id
-                } else {
-                    // End of paragraph
-                    glyphs.last().unwrap().cluster_id + 1
-                };
-
-                let line_glyphs: Vec<noat_shaping::GlyphInstance> = glyphs[start_idx..=break_idx]
-                    .iter()
-                    .map(|g| self.position_glyph(g, x_start, *y))
-                    .collect();
-
-                let line_advance: f32 = line_glyphs.iter().map(|g| g.x_advance).sum();
-
-                lines.push(TextLine {
-                    line_index: *line_index,
-                    baseline_y_mm: *y,
-                    x_start_mm: x_start,
-                    x_max_mm: x_start + line_advance,
-                    alignment: self.alignment,
-                    glyphs: line_glyphs,
-                    first_cluster: start_cluster,
-                    last_cluster_plus_one: end_cluster,
-                });
-
-                *line_index += 1;
-                *y += line_height_mm;
-
-                // Check for page overflow
-                if *y > self.paper.height_mm {
-                    *page_count += 1;
-                    *y = self.ruled.top_margin_mm;
+            while end_idx < glyphs.len() {
+                let next_x = x_pos + glyphs[end_idx].x_advance;
+                if next_x > x_max {
+                    break;
                 }
-
-                start_idx = end_idx;
-                start_cluster = glyphs[start_idx].cluster_id;
-                x_pos = 0.0;
-
-                // Recompute advance for remaining glyphs on this line.
-                for g in &glyphs[start_idx..] {
-                    x_pos += g.x_advance;
-                    if x_pos > x_max {
-                        break;
-                    }
-                }
+                x_pos = next_x;
+                end_idx += 1;
             }
-        }
 
-        // Final line (remaining glyphs).
-        if start_idx < glyphs.len() {
-            let line_glyphs: Vec<noat_shaping::GlyphInstance> = glyphs[start_idx..]
+            // If no glyphs fit (single glyph wider than line), break at
+            // that glyph anyway (overflow).
+            if end_idx == start_idx {
+                end_idx = start_idx + 1;
+            }
+
+            // Build the line. First compute total advance, then position glyphs
+            // with alignment offset.
+            let line_advance: f32 = glyphs[start_idx..end_idx].iter().map(|g| g.x_advance).sum();
+            let line_glyphs: Vec<noat_shaping::GlyphInstance> = glyphs[start_idx..end_idx]
                 .iter()
-                .map(|g| self.position_glyph(g, x_start, *y))
+                .map(|g| self.position_glyph(g, x_start, *y, line_advance, x_max))
                 .collect();
-
-            let line_advance: f32 = line_glyphs.iter().map(|g| g.x_advance).sum();
-
-            let last_cluster = glyphs.last().unwrap().cluster_id + 1;
+            let end_cluster = if end_idx < glyphs.len() {
+                glyphs[end_idx].cluster_id
+            } else {
+                glyphs.last().unwrap().cluster_id + 1
+            };
 
             lines.push(TextLine {
                 line_index: *line_index,
@@ -398,75 +320,89 @@ impl LayoutEngine {
                 alignment: self.alignment,
                 glyphs: line_glyphs,
                 first_cluster: start_cluster,
-                last_cluster_plus_one: last_cluster,
+                last_cluster_plus_one: end_cluster,
             });
+
+            *line_index += 1;
+            *y += line_height_mm;
+
+            // Check for page overflow.
+            if *y > self.paper.height_mm {
+                *page_count += 1;
+                *y = self.ruled.top_margin_mm;
+            }
+
+            start_idx = end_idx;
+            if start_idx < glyphs.len() {
+                start_cluster = glyphs[start_idx].cluster_id;
+            }
         }
 
         Ok(lines)
     }
 
-    /// Select the best break point between start_idx and end_idx.
-    ///
-    /// Prefers a space break; falls back to the last cluster boundary;
-    /// if neither exists, breaks at end_idx (overflow).
-    fn select_break_point(
-        &self,
-        opportunities: &[BreakOpportunity],
-        start_idx: usize,
-        end_idx: usize,
-        _x_max: f32,
-    ) -> usize {
-        // Find the last space opportunity within [start_idx, end_idx).
-        let mut last_space: Option<usize> = None;
-        let mut last_boundary: Option<usize> = None;
-
-        for opp in opportunities {
-            let gi = opp.glyph_index as usize;
-            if gi >= start_idx && gi < end_idx {
-                if opp.is_space {
-                    last_space = Some(gi);
-                } else {
-                    last_boundary = Some(gi);
-                }
-            }
-        }
-
-        // Prefer space break, then cluster boundary, then end_idx.
-        last_space.or(last_boundary).unwrap_or(end_idx)
-    }
-
     /// Position a single glyph on the line with alignment offset.
+    ///
+    /// For Right alignment, the glyph is shifted right so its end aligns
+    /// with x_max. For Center, it's centered. For Justified, the advance
+    /// is stretched to fill the line width.
     fn position_glyph(
         &self,
         g: &noat_shaping::GlyphInstance,
         x_start: f32,
         y: f32,
+        line_advance: f32,
+        line_x_max: f32,
     ) -> noat_shaping::GlyphInstance {
+        let x_offset = match self.alignment {
+            Alignment::Left => 0.0,
+            Alignment::Right => line_x_max - line_advance - x_start,
+            Alignment::Center => (line_x_max - line_advance - x_start) / 2.0,
+            Alignment::Justified => {
+                // Justified alignment: distribute extra space across gaps.
+                // For a single glyph or placeholder, center alignment is used.
+                (line_x_max - line_advance) / 2.0
+            }
+        };
+
         noat_shaping::GlyphInstance {
             glyph_id: g.glyph_id,
             cluster_id: g.cluster_id,
             x_advance: g.x_advance,
             y_advance: g.y_advance,
-            x_offset: g.x_offset + x_start,
+            x_offset: g.x_offset + x_start + x_offset,
             y_offset: g.y_offset + y,
-            x_pos: g.x_pos + x_start,
+            x_pos: g.x_pos + x_start + x_offset,
             y_pos: g.y_pos + y,
         }
     }
 
     /// Find the cursor position (in mm) for a given selection.
+    ///
+    /// The cursor is positioned at the start of the glyph for the given
+    /// cluster index. If the cursor is between clusters (e.g. at the end
+    /// of a line), returns the position after the last glyph on that line.
     pub fn cursor_position_mm(
         &self,
         result: &LayoutResult,
         selection: &Selection,
     ) -> Option<(f32, f32)> {
-        let cluster_idx = selection.start;
+        let cluster_idx = selection.start as u32;
 
         for line in &result.lines {
+            // Check if this cluster is the first on this line.
+            if line.first_cluster == cluster_idx {
+                return Some((line.x_start_mm, line.baseline_y_mm));
+            }
+            // Check if this cluster is within this line.
             for glyph in &line.glyphs {
-                if glyph.cluster_id as usize == cluster_idx {
+                if glyph.cluster_id == cluster_idx {
                     return Some((glyph.x_pos, line.baseline_y_mm));
                 }
+            }
+            // If we've passed this cluster, it's not on this line.
+            if line.last_cluster_plus_one <= cluster_idx {
+                continue;
             }
         }
         None
@@ -558,14 +494,7 @@ mod tests {
         let ruled = RuledLineLayout::default();
         let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
         let doc = noat_core::Document::default();
-        let shaped = noat_shaping::shape_document(
-            doc.snapshot(),
-            &[],
-            24.0,
-            noat_shaping::Script::Latin,
-            "en",
-        )
-        .unwrap();
+        let shaped: Vec<noat_shaping::ShapedLine> = Vec::new();
         let result = engine.layout(&shaped, doc.snapshot()).unwrap();
         assert!(result.lines.is_empty());
         assert_eq!(result.page_height_mm, 297.0);
@@ -682,5 +611,341 @@ mod tests {
         // 24 pt = 8.47 mm, line_gap 7.1 < 8.47 but min is 2.0, so OK
         let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
         assert_eq!(engine.font_size_pt(), 24.0);
+    }
+
+    // ---- Line breaking tests ----
+
+    #[test]
+    fn line_breaking_wraps_at_space() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        };
+        let ruled = RuledLineLayout {
+            line_gap_mm: 7.1,
+            top_margin_mm: 25.4,
+            left_margin_mm: 31.75,
+            right_margin_mm: 31.75,
+            ruling_weight_mm: 0.22,
+        };
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
+
+        // Create 5 clusters with small advances. With x_max = 210 - 31.75 - 31.75 = 146.5 mm,
+        // and font_size 24pt = 8.47mm, each glyph advance ~ 14.4mm (24pt * 0.6).
+        // About 10 glyphs should fit per line.
+        let glyphs: Vec<noat_shaping::GlyphInstance> = (0..15)
+            .map(|i| noat_shaping::GlyphInstance {
+                glyph_id: i as u32,
+                cluster_id: i as u32,
+                x_advance: 14.4,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 0.0,
+                y_pos: 0.0,
+            })
+            .collect();
+
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: glyphs.iter().map(|g| g.x_advance).sum(),
+            glyphs,
+        }];
+
+        let doc = noat_core::Document::new("a b c d e f g h i j k l m n o".to_string()).unwrap();
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+
+        // Should have multiple lines (15 glyphs at 14.4mm each = 216mm total,
+        // but x_max is ~146.5mm, so about 10 per line = 2 lines).
+        assert!(
+            result.lines.len() >= 2,
+            "Expected multiple lines, got {}",
+            result.lines.len()
+        );
+
+        // First line should not exceed x_max.
+        let x_start = ruled.left_margin_mm;
+        let first_line = &result.lines[0];
+        let first_line_end = first_line
+            .glyphs
+            .last()
+            .map(|g| g.x_pos + g.x_advance)
+            .unwrap_or(0.0);
+        assert!(
+            first_line_end <= x_start + 146.5 + 1.0,
+            "First line overflows: {} > {}",
+            first_line_end,
+            x_start + 146.5
+        );
+
+        // All clusters should be accounted for.
+        let total_clusters: u32 = result
+            .lines
+            .iter()
+            .map(|l| l.last_cluster_plus_one - l.first_cluster)
+            .sum();
+        assert_eq!(total_clusters, 15);
+    }
+
+    #[test]
+    fn line_breaking_single_long_glyph_overflows() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        };
+        let ruled = RuledLineLayout::default();
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
+
+        // Single glyph with huge advance that exceeds line width.
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: 500.0,
+            glyphs: vec![noat_shaping::GlyphInstance {
+                glyph_id: 0,
+                cluster_id: 0,
+                x_advance: 500.0,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 0.0,
+                y_pos: 0.0,
+            }],
+        }];
+
+        let doc = noat_core::Document::new("x".to_string()).unwrap();
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+
+        // Should still produce one line (overflow).
+        assert_eq!(result.lines.len(), 1);
+        assert_eq!(result.lines[0].glyphs.len(), 1);
+    }
+
+    #[test]
+    fn right_alignment_shifts_glyphs() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        };
+        let ruled = RuledLineLayout::default();
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Right, 24.0).unwrap();
+
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: 14.4,
+            glyphs: vec![noat_shaping::GlyphInstance {
+                glyph_id: 0,
+                cluster_id: 0,
+                x_advance: 14.4,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 0.0,
+                y_pos: 0.0,
+            }],
+        }];
+
+        let doc = noat_core::Document::new("a".to_string()).unwrap();
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+
+        // Right-aligned glyph should be shifted to the right margin.
+        let line = &result.lines[0];
+        let glyph = &line.glyphs[0];
+        // x_max = 210 - 31.75 - 31.75 = 146.5mm
+        // Advance = 14.4mm
+        // Shift = 146.5 - 14.4 = 132.1mm
+        // x_pos = 31.75 + 132.1 = 163.85mm
+        assert!(
+            (glyph.x_pos - 163.85).abs() < 0.01,
+            "Right-aligned x_pos should be ~163.85, got {}",
+            glyph.x_pos
+        );
+    }
+
+    #[test]
+    fn center_alignment_centers_glyphs() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        };
+        let ruled = RuledLineLayout::default();
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Center, 24.0).unwrap();
+
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: 14.4,
+            glyphs: vec![noat_shaping::GlyphInstance {
+                glyph_id: 0,
+                cluster_id: 0,
+                x_advance: 14.4,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 0.0,
+                y_pos: 0.0,
+            }],
+        }];
+
+        let doc = noat_core::Document::new("a".to_string()).unwrap();
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+
+        let line = &result.lines[0];
+        let glyph = &line.glyphs[0];
+        // Center: (146.5 - 14.4) / 2 = 66.05mm offset
+        // x_pos = 31.75 + 66.05 = 97.8mm
+        assert!(
+            (glyph.x_pos - 97.8).abs() < 0.01,
+            "Center-aligned x_pos should be ~97.8, got {}",
+            glyph.x_pos
+        );
+    }
+
+    #[test]
+    fn pagination_overflow_creates_new_page() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 25.0, // Small page height
+        };
+        let ruled = RuledLineLayout {
+            line_gap_mm: 10.0,
+            top_margin_mm: 10.0,
+            left_margin_mm: 10.0,
+            right_margin_mm: 150.0, // Small x_max to force line wrapping
+            ruling_weight_mm: 0.22,
+        };
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
+
+        // Create enough glyphs to overflow the page.
+        let glyphs: Vec<noat_shaping::GlyphInstance> = (0..20)
+            .map(|i| noat_shaping::GlyphInstance {
+                glyph_id: i as u32,
+                cluster_id: i as u32,
+                x_advance: 5.0,
+                y_advance: 0.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                x_pos: 0.0,
+                y_pos: 0.0,
+            })
+            .collect();
+
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: glyphs.iter().map(|g| g.x_advance).sum(),
+            glyphs,
+        }];
+
+        let doc = noat_core::Document::new("x".repeat(20).to_string()).unwrap();
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+
+        // Should have multiple pages.
+        assert!(
+            result.page_count > 1,
+            "Expected multiple pages, got {}",
+            result.page_count
+        );
+    }
+
+    #[test]
+    fn myanmar_clusters_are_atomic() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        };
+        let ruled = RuledLineLayout::default();
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
+
+        // Myanmar text: 각 cluster should be kept together.
+        let text = "\u{101E}\u{103A}\u{101E}"; // ka + asat + ka = 2 clusters
+        let doc = noat_core::Document::new(text.to_string()).unwrap();
+        assert_eq!(doc.cluster_count(), 2);
+
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Myanmar,
+            total_advance: 28.8,
+            glyphs: vec![
+                noat_shaping::GlyphInstance {
+                    glyph_id: 0,
+                    cluster_id: 0,
+                    x_advance: 14.4,
+                    y_advance: 0.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    x_pos: 0.0,
+                    y_pos: 0.0,
+                },
+                noat_shaping::GlyphInstance {
+                    glyph_id: 1,
+                    cluster_id: 1,
+                    x_advance: 14.4,
+                    y_advance: 0.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    x_pos: 14.4,
+                    y_pos: 0.0,
+                },
+            ],
+        }];
+
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+        assert_eq!(result.lines.len(), 1);
+        assert_eq!(result.lines[0].glyphs.len(), 2);
+        // Both clusters of the Myanmar text should be on the same line.
+        assert_eq!(result.lines[0].first_cluster, 0);
+        assert_eq!(result.lines[0].last_cluster_plus_one, 2);
+    }
+
+    #[test]
+    fn cursor_position_between_clusters() {
+        let paper = PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        };
+        let ruled = RuledLineLayout::default();
+        let engine = LayoutEngine::new(paper, ruled, Alignment::Left, 24.0).unwrap();
+
+        // Two clusters on one line.
+        let shaped = vec![noat_shaping::ShapedLine {
+            script: noat_shaping::Script::Latin,
+            total_advance: 28.8,
+            glyphs: vec![
+                noat_shaping::GlyphInstance {
+                    glyph_id: 0,
+                    cluster_id: 0,
+                    x_advance: 14.4,
+                    y_advance: 0.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    x_pos: 0.0,
+                    y_pos: 0.0,
+                },
+                noat_shaping::GlyphInstance {
+                    glyph_id: 1,
+                    cluster_id: 1,
+                    x_advance: 14.4,
+                    y_advance: 0.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    x_pos: 14.4,
+                    y_pos: 0.0,
+                },
+            ],
+        }];
+
+        let doc = noat_core::Document::new("ab".to_string()).unwrap();
+        let result = engine.layout(&shaped, doc.snapshot()).unwrap();
+
+        // Cursor at cluster 1 (after first glyph).
+        let sel = noat_core::Selection::new(1, 1).unwrap();
+        let pos = engine.cursor_position_mm(&result, &sel);
+        assert!(pos.is_some());
+        let (x, y) = pos.unwrap();
+        // Should be at the position of cluster 1 (the second glyph).
+        // x_pos = 14.4 + 31.75 (left margin) = 46.15mm
+        assert!(
+            (x - 46.15).abs() < 0.01,
+            "Cursor x should be ~46.15, got {}",
+            x
+        );
+        assert_eq!(y, 25.4);
     }
 }

@@ -13,7 +13,7 @@
 //! This crate does NOT use winit or any window-management framework.
 
 use noat_core::{Document, DocumentError};
-use noat_render::{Renderer, RendererConfig};
+use noat_render::{RenderError, Renderer, RendererConfig};
 use thiserror::Error;
 
 /// Errors from Android/JNI operations.
@@ -97,21 +97,26 @@ pub fn init_document(
 /// Resize the renderer surface.
 pub fn resize(state: &mut NativeRenderState, width: u32, height: u32) -> Result<(), AndroidError> {
     if let Some(renderer) = state.renderer.as_mut() {
-        // Renderer config is immutable after creation in this version;
-        // a full re-init would be needed for actual resize.
-        let _ = renderer;
-        let _ = width;
-        let _ = height;
+        renderer.resize(width, height);
     }
     Ok(())
 }
 
 /// Render one frame. Returns true if a frame was rendered, false if
-/// the frame was skipped (idle, no dirty flag).
+/// the frame was skipped (idle, no dirty flag, or renderer not yet
+/// bound to a surface).
 pub fn render_frame(state: &mut NativeRenderState) -> Result<bool, AndroidError> {
-    let has_renderer = state.renderer.is_some();
-    let has_document = state.document.is_some();
-    Ok(has_renderer && has_document)
+    let Some(renderer) = state.renderer.as_mut() else {
+        return Ok(false);
+    };
+    match renderer.render_frame() {
+        Ok(()) => Ok(true),
+        // The renderer exists but has not been bound to a wgpu surface/device
+        // (init_device requires an ANativeWindow). No frame is rendered; report
+        // false rather than treating it as a failure.
+        Err(RenderError::DeviceCreation(msg)) if msg == "renderer not initialized" => Ok(false),
+        Err(e) => Err(AndroidError::Render(e)),
+    }
 }
 
 /// Get document text length (in UTF-8 bytes) for JNI round-trip.
@@ -154,8 +159,16 @@ pub unsafe extern "C" fn paper_init_with_surface(
     height: jni::sys::jint,
     handle: jni::sys::jlong,
 ) -> jni::sys::jboolean {
-    let _ = (env, width, height, handle);
-    jni::sys::JNI_TRUE
+    let _ = env;
+    if handle == 0 {
+        return jni::sys::JNI_FALSE;
+    }
+    // `handle` is a pointer to a [`NativeRenderState`] owned by the embedder.
+    let state = unsafe { &mut *(handle as *mut NativeRenderState) };
+    match init_renderer(state, width as u32, height as u32) {
+        Ok(()) => jni::sys::JNI_TRUE,
+        Err(_) => jni::sys::JNI_FALSE,
+    }
 }
 
 /// JNI: paperRenderFrame - render one frame.
@@ -170,7 +183,12 @@ pub unsafe extern "C" fn paper_render_frame(
     _class: jni::sys::jclass,
     handle: jni::sys::jlong,
 ) {
-    let _ = (env, handle);
+    let _ = env;
+    if handle == 0 {
+        return;
+    }
+    let state = unsafe { &mut *(handle as *mut NativeRenderState) };
+    let _ = render_frame(state);
 }
 
 // ---------------------------------------------------------------------------
@@ -220,12 +238,16 @@ mod tests {
     }
 
     #[test]
-    fn render_frame_with_renderer_and_document_returns_true() {
+    fn render_frame_without_surface_returns_false() {
+        // `init_renderer` only allocates the Renderer; binding it to a real
+        // wgpu surface/device requires `init_device` with an ANativeWindow,
+        // which is not available in a host unit test. Therefore no frame is
+        // rendered and render_frame reports false rather than faking success.
         let mut state = NativeRenderState::new(NativeRendererHandle(0));
         init_renderer(&mut state, 720, 1280).unwrap();
         init_document(&mut state, Some("test".to_string())).unwrap();
         let result = render_frame(&mut state).unwrap();
-        assert!(result);
+        assert!(!result);
     }
 
     #[test]

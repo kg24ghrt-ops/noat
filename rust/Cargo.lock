@@ -529,6 +529,7 @@ dependencies = [
  "noat-core",
  "noat-layout",
  "thiserror",
+ "tokio",
  "wgpu",
 ]
 

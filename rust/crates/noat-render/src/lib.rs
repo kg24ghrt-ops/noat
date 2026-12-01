@@ -11,11 +11,296 @@
 //! - Paper pass: procedural paper texture (fiber, formation, tooth, warmth)
 //! - Content pass: ruled lines, margins, glyph instances with deformation
 //! - Overlay pass: caret blink, selection highlight
+//!
+//! # Resource ownership
+//!
+//! The Renderer owns the wgpu Instance, Adapter, Device, Queue, and Surface.
+//! All GPU resources (buffers, textures, pipelines, bind groups) are owned
+//! by RenderResources and recreated on surface resize or device loss.
+//!
+//! # Threading
+//!
+//! All GPU resource manipulation happens on the thread that created the
+//! Renderer. No GPU access from arbitrary worker threads.
 
 use bytemuck::{Pod, Zeroable};
 use log::debug;
 use noat_core::DocumentSnapshot;
 use thiserror::Error;
+use wgpu::util::DeviceExt;
+
+// ===========================================================================
+// WGSL Shaders
+// ===========================================================================
+
+/// Paper fragment shader: procedural paper texture with fiber, formation,
+/// tooth, warmth, ruling, margins, and aging effects.
+const PAPER_FRAG_WGSL: &str = r#"
+struct Params {
+    paper_size_mm: vec2<f32>,
+    warmth: f32,
+    fiber: f32,
+    formation: f32,
+    speckle: f32,
+    tooth: f32,
+    aniso: f32,
+    rule_style: f32,
+    rule_gap_mm: f32,
+    rule_top_mm: f32,
+    rule_weight_mm: f32,
+    rule_ink_r: f32,
+    rule_ink_g: f32,
+    rule_ink_b: f32,
+    margin_enabled: f32,
+    margin_x_mm: f32,
+    margin_ink_r: f32,
+    margin_ink_g: f32,
+    margin_ink_b: f32,
+    print_fade: f32,
+    light_az_deg: f32,
+    light_el_deg: f32,
+    light_intensity: f32,
+    light_temp_k: f32,
+    fill_intensity: f32,
+    sheen: f32,
+    exposure: f32,
+    grain: f32,
+    vignette: f32,
+    content_seed: f32,
+    graphite_amount: f32,
+    graphite_darkness: f32,
+    graphite_smudge: f32,
+    graphite_eraser: f32,
+    pen_amount: f32,
+    pen_color_r: f32,
+    pen_color_g: f32,
+    pen_color_b: f32,
+    pen_feather: f32,
+    teacher_amount: f32,
+    teacher_color_r: f32,
+    teacher_color_g: f32,
+    teacher_color_b: f32,
+    teacher_marks: f32,
+    smudge_amount: f32,
+    eraser_amount: f32,
+    quality: f32,
+    curl_amount: f32,
+    curl_freq: f32,
+    corner_lift_amount: f32,
+    crease_amount: f32,
+    crease_x: f32,
+    crease_y: f32,
+    crease_angle: f32,
+    hole_style: f32,
+    edge_style: f32,
+    coffee_amount: f32,
+    water_amount: f32,
+    foxing_amount: f32,
+    fingerprint_amount: f32,
+    pencil_smudge_amount: f32,
+    eraser_abrasion_amount: f32,
+    edge_aging_amount: f32,
+    translucency_amount: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(0) @binding(0)
+var<uniform> params: Params;
+
+@fragment
+fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = frag_pos.xy / params.paper_size_mm;
+
+    // Base paper color with warmth
+    let base = vec4<f32>(
+        1.0 + params.warmth * 0.1,
+        1.0 + params.warmth * 0.05,
+        1.0,
+        1.0
+    );
+
+    // Fiber noise
+    let fiber_noise = fract(sin(dot(uv, vec2<f32>(12.9898, 78.233))) * 43758.5453) * 2.0 - 1.0;
+    let fiber = base + fiber_noise * params.fiber * 0.05;
+
+    // Formation variation
+    let formation = fract(sin(dot(uv, vec2<f32>(43.128, 93.412))) * 31245.123) * 2.0 - 1.0;
+    let paper = fiber + formation * params.formation * 0.03;
+
+    // Print fade toward edges
+    let fade = 1.0 - params.print_fade * (uv.x * uv.y * 0.5);
+
+    let paper_color = vec4<f32>(
+        paper.rgb * fade * params.fill_intensity,
+        1.0
+    );
+
+    // Ruled lines
+    let line_y = fract((frag_pos.y - params.rule_top_mm) / params.rule_gap_mm);
+    let rule = smoothstep(
+        params.rule_weight_mm / 2.0 - 0.1,
+        params.rule_weight_mm / 2.0 + 0.1,
+        abs(line_y - 0.5) * 2.0
+    );
+    let rule_color = vec3<f32>(params.rule_ink_r, params.rule_ink_g, params.rule_ink_b);
+    let paper_with_rule = vec4<f32>(
+        mix(paper_color.rgb, rule_color, rule * 0.8),
+        paper_color.a
+    );
+
+    // Margins
+    let margin = smoothstep(
+        params.margin_x_mm - 1.0,
+        params.margin_x_mm + 1.0,
+        frag_pos.x
+    ) * params.margin_enabled;
+    let margin_color = vec4<f32>(
+        mix(paper_with_rule.rgb, vec3<f32>(params.margin_ink_r, params.margin_ink_g, params.margin_ink_b), margin),
+        paper_with_rule.a
+    );
+
+    // Vignette
+    let center = params.paper_size_mm * 0.5;
+    let dist = distance(frag_pos.xy, center) / (params.paper_size_mm.x * 0.5);
+    let vignette = 1.0 - params.vignette * dist * dist;
+
+    let final_color = vec4<f32>(
+        margin_color.rgb * vignette * params.exposure,
+        margin_color.a
+    );
+
+    return final_color;
+}
+"#;
+
+/// Glyph fragment shader: SDF glyph rendering with color and feather.
+/// Glyph fragment shader: SDF glyph rendering with color and feather.
+///
+/// Instance position/scale/color arrive as varyings from the vertex
+/// shader. The glyph instance storage buffer is declared to keep the
+/// bind group layout compatible with the renderer but is not indexed
+/// directly here (instance_count is zero until Phase C uploads glyphs).
+/// `@builtin(instance_index)` is a vertex-stage-only builtin, so the
+/// fragment shader cannot index instances by instance index.
+const GLYPH_FRAG_WGSL: &str = r#"
+struct GlyphInstance {
+    pos_x: f32,
+    pos_y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    rotation: f32,
+    color_r: f32,
+    color_g: f32,
+    color_b: f32,
+    color_a: f32,
+    cluster_id: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(1) @binding(0)
+var<storage, read> instances: array<GlyphInstance>;
+
+@group(1) @binding(1)
+var glyph_atlas: texture_2d<f32>;
+
+@group(1) @binding(2)
+var glyph_sampler: sampler;
+
+@fragment
+fn fs_main(
+    @builtin(position) frag_pos: vec4<f32>,
+    @location(0) v_color: vec4<f32>,
+    @location(1) v_inst_pos: vec2<f32>,
+    @location(2) v_inst_scale: vec2<f32>,
+) -> @location(0) vec4<f32> {
+    let local = vec2<f32>(
+        (frag_pos.x - v_inst_pos.x) / v_inst_scale.x,
+        (frag_pos.y - v_inst_pos.y) / v_inst_scale.y,
+    );
+
+    // Sample SDF atlas
+    let atlas_uv = vec2<f32>(
+        local.x / 64.0 + 0.5,
+        local.y / 64.0 + 0.5,
+    );
+    let sdf = textureSample(glyph_atlas, glyph_sampler, atlas_uv).r;
+
+    // SDF distance to opacity
+    let opacity = smoothstep(0.5, 0.6, sdf);
+
+    return vec4<f32>(
+        v_color.rgb,
+        opacity * v_color.a,
+    );
+}
+"#;
+
+/// Paper vertex shader: fullscreen triangle covering the screen.
+///
+/// No vertex buffer is bound; the triangle is generated from
+/// `@builtin(vertex_index)`.
+const PAPER_VERTEX_WGSL: &str = r#"
+@vertex
+fn vs_main(@builtin(vertex_index) vtx: u32) -> @builtin(position) vec4<f32> {
+    let positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    return vec4<f32>(positions[i32(vtx)], 0.0, 1.0);
+}
+"#;
+
+/// Glyph vertex shader: one axis-aligned quad per instance.
+///
+/// Instance data (position, scale, color) is read from the instance
+/// vertex buffer (step mode Instance). Per-vertex corners are generated
+/// from `@builtin(vertex_index)`. Position/scale are interpreted in
+/// clip-space units; the caller maps document mm to clip space.
+///
+/// Instance data is forwarded to the fragment shader as varyings so the
+/// SDF lookup does not rely on `@builtin(instance_index)` (which is a
+/// vertex-stage only builtin).
+const GLYPH_VERTEX_WGSL: &str = r#"
+struct GlyphVSOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) v_color: vec4<f32>,
+    @location(1) v_inst_pos: vec2<f32>,
+    @location(2) v_inst_scale: vec2<f32>,
+};
+
+@vertex
+fn vs_main(
+    @location(0) inst_pos: vec2<f32>,
+    @location(1) inst_scale: vec2<f32>,
+    @location(2) inst_color: vec4<f32>,
+    @builtin(vertex_index) vtx: u32,
+) -> GlyphVSOut {
+    let corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    let p = corners[i32(vtx)] * inst_scale * 0.5 + inst_pos;
+    var out: GlyphVSOut;
+    out.position = vec4<f32>(p, 0.0, 1.0);
+    out.v_color = inst_color;
+    out.v_inst_pos = inst_pos;
+    out.v_inst_scale = inst_scale;
+    return out;
+}
+"#;
+
+// ===========================================================================
+// Errors
+// ===========================================================================
 
 /// Errors from render operations.
 #[derive(Debug, Error)]
@@ -35,6 +320,10 @@ pub enum RenderError {
     #[error("wgpu error: {0}")]
     Wgpu(#[from] wgpu::Error),
 }
+
+// ===========================================================================
+// Paper rendering parameters (uniform block)
+// ===========================================================================
 
 /// Paper rendering parameters pushed to the GPU as a uniform block.
 ///
@@ -205,7 +494,11 @@ pub struct SdfGlyphInstance {
     pub pad2: f32,
 }
 
-/// Renderer configuration (no GPU resources created yet).
+// ===========================================================================
+// Renderer configuration
+// ===========================================================================
+
+/// Renderer configuration.
 #[derive(Debug, Clone)]
 pub struct RendererConfig {
     pub width: u32,
@@ -225,55 +518,8 @@ impl Default for RendererConfig {
     }
 }
 
-/// Renderer: owns wgpu device, queue, pipelines, and GPU resources.
-///
-/// Created via [`Renderer::new`] which requires a surface handle and
-/// adapter. GPU resource creation is fallible and returns [`RenderError`].
-pub struct Renderer {
-    config: RendererConfig,
-    params: ParamsUniform,
-}
-
-impl Renderer {
-    /// Create a renderer with the given configuration.
-    ///
-    /// This does not create any GPU resources; use [`Self::init_device`]
-    /// to initialize the wgpu device and surface.
-    pub fn new(config: RendererConfig) -> Self {
-        debug!(
-            "creating renderer config: {}x{} present_mode={:?}",
-            config.width, config.height, config.present_mode
-        );
-        Self {
-            config,
-            params: ParamsUniform::default(),
-        }
-    }
-
-    /// Update render parameters from a document snapshot.
-    pub fn update_params_from_snapshot(&mut self, snapshot: &DocumentSnapshot) {
-        // Document revision can inform render invalidation without
-        // logging any document content.
-        let _revision = snapshot.revision;
-        self.params.content_seed = 4321.0 + (_revision as f32 * 0.001);
-    }
-
-    pub fn config(&self) -> &RendererConfig {
-        &self.config
-    }
-
-    pub fn params(&self) -> &ParamsUniform {
-        &self.params
-    }
-
-    /// Estimate the uniform buffer size in bytes for the params block.
-    pub const fn params_uniform_size() -> usize {
-        std::mem::size_of::<ParamsUniform>()
-    }
-}
-
 // ===========================================================================
-// Glyph atlas interface (CPU-side tracking; GPU allocation in later phase)
+// Glyph atlas interface (CPU-side tracking)
 // ===========================================================================
 
 /// A single entry in the SDF glyph atlas.
@@ -297,9 +543,9 @@ pub struct GlyphAtlasEntry {
 
 /// SDF glyph atlas: tracks which glyphs have been baked into the atlas.
 ///
-/// The actual GPU texture allocation happens in a later phase when wgpu
-/// device resources are created. This CPU-side structure tracks which
-/// glyph IDs have atlas entries and their rectangular regions.
+/// The actual GPU texture allocation happens when wgpu device resources
+/// are created. This CPU-side structure tracks which glyph IDs have atlas
+/// entries and their rectangular regions.
 #[derive(Debug, Clone, Default)]
 pub struct GlyphAtlas {
     pub width: u32,
@@ -431,8 +677,8 @@ impl TextGeometry {
                     scale_x: g.x_advance / g.x_advance.max(0.001),
                     scale_y: 1.0,
                     rotation: 0.0,
-                    color_r: g.x_offset.abs() / 255.0, // placeholder
-                    color_g: g.y_offset.abs() / 255.0, // placeholder
+                    color_r: 0.0,
+                    color_g: 0.0,
                     color_b: 0.0,
                     color_a: 1.0,
                     cluster_id: g.cluster_id as f32,
@@ -519,48 +765,607 @@ impl DirtyRegionTracker {
 }
 
 // ===========================================================================
-// Render resources (GPU resources placeholder)
+// Render resources (GPU resources)
 // ===========================================================================
 
 /// GPU resource handles owned by the renderer.
 ///
-/// Actual wgpu device, queue, buffers, textures, and pipelines are
-/// created in a later phase when wgpu device initialization is wired up.
-/// This struct owns the lifecycle of all GPU resources.
-#[derive(Debug, Clone, Default)]
+/// Owns the wgpu device, queue, surface, pipelines, buffers, textures,
+/// and bind groups. Created on [`Renderer::init_device`] and recreated
+/// on surface resize or device loss.
+///
+/// All fields are intentionally retained for the lifetime of the
+/// renderer; they are accessed through methods rather than read directly.
+#[allow(dead_code)]
 pub struct RenderResources {
-    pub vertex_buffer_bytes: usize,
-    pub instance_buffer_bytes: usize,
-    pub atlas_texture_bytes: usize,
-    pub pipeline_created: bool,
-    pub resources_dirty: bool,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+
+    // Pipelines
+    paper_pipeline: wgpu::RenderPipeline,
+    glyph_pipeline: wgpu::RenderPipeline,
+
+    // Buffers
+    params_buffer: wgpu::Buffer,
+    instance_buffer: wgpu::Buffer,
+
+    // Textures
+    atlas_texture: wgpu::Texture,
+    atlas_texture_view: wgpu::TextureView,
+    atlas_sampler: wgpu::Sampler,
+
+    // Bind groups
+    params_bind_group_layout: wgpu::BindGroupLayout,
+    glyph_bind_group_layout: wgpu::BindGroupLayout,
+    params_bind_group: wgpu::BindGroup,
+    glyph_bind_group: wgpu::BindGroup,
+
+    // State
+    surface_width: u32,
+    surface_height: u32,
+    surface_format: wgpu::TextureFormat,
+    instance_count: u32,
+    resources_dirty: bool,
 }
 
 impl RenderResources {
-    /// Create empty render resources.
-    pub fn new() -> Self {
-        Self::default()
+    /// Create GPU resources for the given surface.
+    pub async fn new(
+        surface: wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            flags: wgpu::InstanceFlags::empty(),
+            backend_options: Default::default(),
+            display: None,
+            memory_budget_thresholds: Default::default(),
+        });
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|_| RenderError::NoAdapter)?;
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("noat-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .map_err(|e| RenderError::DeviceCreation(e.to_string()))?;
+
+        let surface_caps = surface.get_capabilities(&adapter);
+        let surface_format = surface_caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .unwrap_or(surface_caps.formats[0]);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Srgb,
+        };
+        surface.configure(&device, &surface_config);
+
+        // Create shaders
+        let paper_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("paper-vertex-shader"),
+            source: wgpu::ShaderSource::Wgsl(PAPER_VERTEX_WGSL.into()),
+        });
+        let paper_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("paper-fragment-shader"),
+            source: wgpu::ShaderSource::Wgsl(PAPER_FRAG_WGSL.into()),
+        });
+        let glyph_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glyph-vertex-shader"),
+            source: wgpu::ShaderSource::Wgsl(GLYPH_VERTEX_WGSL.into()),
+        });
+        let glyph_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glyph-fragment-shader"),
+            source: wgpu::ShaderSource::Wgsl(GLYPH_FRAG_WGSL.into()),
+        });
+
+        // Params uniform buffer
+        let params = ParamsUniform::default();
+        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("params-buffer"),
+            contents: bytemuck::bytes_of(&params),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        // Instance buffer (dynamic, sized for max instances)
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance-buffer"),
+            size: (std::mem::size_of::<SdfGlyphInstance>() as u64) * 4096,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Atlas texture (1024x1024 RGBA8)
+        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph-atlas"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let atlas_texture_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atlas-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        // Bind group layouts
+        let params_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("params-bind-group-layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        let glyph_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("glyph-bind-group-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        // Render pipelines
+        let paper_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("paper-pipeline"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("paper-pipeline-layout"),
+                    immediate_size: 0,
+                    bind_group_layouts: &[Some(&params_bind_group_layout)],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &paper_vs,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &paper_fs,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let glyph_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("glyph-pipeline"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("glyph-pipeline-layout"),
+                    immediate_size: 0,
+                    bind_group_layouts: &[
+                        Some(&params_bind_group_layout),
+                        Some(&glyph_bind_group_layout),
+                    ],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &glyph_vs,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SdfGlyphInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 8,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 16,
+                            shader_location: 2,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32,
+                            offset: 32,
+                            shader_location: 3,
+                        },
+                    ],
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &glyph_fs,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Initial bind groups
+        let params_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("params-bind-group"),
+            layout: &params_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: params_buffer.as_entire_binding(),
+            }],
+        });
+
+        let glyph_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glyph-bind-group"),
+            layout: &glyph_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: instance_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&atlas_texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
+                },
+            ],
+        });
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+            paper_pipeline,
+            glyph_pipeline,
+            params_buffer,
+            instance_buffer,
+            atlas_texture,
+            atlas_texture_view,
+            atlas_sampler,
+            params_bind_group_layout,
+            glyph_bind_group_layout,
+            params_bind_group,
+            glyph_bind_group,
+            surface_width: width,
+            surface_height: height,
+            surface_format,
+            instance_count: 0,
+            resources_dirty: false,
+        })
     }
 
-    /// Mark resources as needing re-upload.
-    pub fn mark_dirty(&mut self) {
+    /// Resize the surface.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.surface_config.width = width;
+        self.surface_config.height = height;
+        self.surface.configure(&self.device, &self.surface_config);
+        self.surface_width = width;
+        self.surface_height = height;
         self.resources_dirty = true;
     }
 
-    /// Mark resources as clean (uploaded).
-    pub fn mark_clean(&mut self) {
-        self.resources_dirty = false;
+    /// Update params uniform buffer.
+    pub fn update_params(&mut self, params: &ParamsUniform) {
+        self.queue
+            .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(params));
     }
 
-    /// Whether resources need re-upload.
-    pub fn is_dirty(&self) -> bool {
-        self.resources_dirty
+    /// Update instance buffer with glyph data.
+    pub fn update_instances(&mut self, instances: &[SdfGlyphInstance]) {
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+        self.instance_count = instances.len() as u32;
+    }
+
+    /// Render one frame.
+    pub fn render_frame(&mut self) -> Result<(), RenderError> {
+        let surface_texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Lost => {
+                return Err(RenderError::SurfaceConfiguration(
+                    "surface lost".to_string(),
+                ));
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                return Err(RenderError::SurfaceConfiguration(
+                    "surface outdated".to_string(),
+                ));
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => return Ok(()),
+        };
+        let surface_view = surface_texture
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render-encoder"),
+            });
+
+        // Paper pass
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("paper-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &surface_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.95,
+                            g: 0.92,
+                            b: 0.85,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_pipeline(&self.paper_pipeline);
+            render_pass.set_bind_group(0, &self.params_bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+
+        // Glyph pass
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glyph-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &surface_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_pipeline(&self.glyph_pipeline);
+            render_pass.set_bind_group(0, &self.params_bind_group, &[]);
+            render_pass.set_bind_group(1, &self.glyph_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            render_pass.draw(0..6, 0..self.instance_count);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.queue.present(surface_texture);
+
+        Ok(())
+    }
+
+    /// Update the glyph bind group with new instance data.
+    pub fn update_glyph_bind_group(&mut self, instances: &[SdfGlyphInstance]) {
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+        self.instance_count = instances.len() as u32;
+        self.resources_dirty = false;
     }
 }
 
-// ---------------------------------------------------------------------------
+impl Drop for RenderResources {
+    fn drop(&mut self) {
+        // Resources are dropped automatically when the wgpu objects are dropped.
+        // Surface must be dropped before the device, which is handled by field order.
+    }
+}
+
+// ===========================================================================
+// Renderer: high-level API
+// ===========================================================================
+
+/// Renderer: owns wgpu device management, pipelines, and GPU resources.
+///
+/// Created via [`Renderer::new`] which stores configuration. GPU resources
+/// are created via [`Renderer::init_device`] which requires a surface handle.
+pub struct Renderer {
+    config: RendererConfig,
+    params: ParamsUniform,
+    resources: Option<RenderResources>,
+}
+
+impl Renderer {
+    /// Create a renderer with the given configuration.
+    ///
+    /// This does not create any GPU resources. Use [`Self::init_device`]
+    /// to initialize the wgpu device and surface.
+    pub fn new(config: RendererConfig) -> Self {
+        debug!(
+            "creating renderer config: {}x{} present_mode={:?}",
+            config.width, config.height, config.present_mode
+        );
+        Self {
+            config,
+            params: ParamsUniform::default(),
+            resources: None,
+        }
+    }
+
+    /// Initialize wgpu device and surface resources.
+    ///
+    /// Must be called before [`Self::render_frame`].
+    pub async fn init_device(
+        &mut self,
+        surface: wgpu::Surface<'static>,
+    ) -> Result<(), RenderError> {
+        let resources =
+            RenderResources::new(surface, self.config.width, self.config.height).await?;
+        self.resources = Some(resources);
+        self.update_params_from_snapshot_params();
+        Ok(())
+    }
+
+    /// Update render parameters from current state.
+    fn update_params_from_snapshot_params(&mut self) {
+        if let Some(ref mut resources) = self.resources {
+            resources.update_params(&self.params);
+        }
+    }
+
+    /// Update render parameters from a document snapshot.
+    pub fn update_params_from_snapshot(&mut self, snapshot: &DocumentSnapshot) {
+        let _revision = snapshot.revision;
+        self.params.content_seed = 4321.0 + (_revision as f32 * 0.001);
+        if let Some(ref mut resources) = self.resources {
+            resources.update_params(&self.params);
+        }
+    }
+
+    /// Resize the surface.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.config.width = width;
+        self.config.height = height;
+        if let Some(ref mut resources) = self.resources {
+            resources.resize(width, height);
+        }
+    }
+
+    /// Render one frame.
+    ///
+    /// Returns `Ok(())` if a frame was rendered, or `Err` if rendering
+    /// failed (e.g. surface lost).
+    pub fn render_frame(&mut self) -> Result<(), RenderError> {
+        if let Some(ref mut resources) = self.resources {
+            resources.render_frame()
+        } else {
+            Err(RenderError::DeviceCreation(
+                "renderer not initialized".to_string(),
+            ))
+        }
+    }
+
+    /// Update glyph instances for rendering.
+    pub fn update_glyph_instances(&mut self, instances: &[SdfGlyphInstance]) {
+        if let Some(ref mut resources) = self.resources {
+            resources.update_glyph_bind_group(instances);
+        }
+    }
+
+    pub fn config(&self) -> &RendererConfig {
+        &self.config
+    }
+
+    pub fn params(&self) -> &ParamsUniform {
+        &self.params
+    }
+
+    /// Estimate the uniform buffer size in bytes for the params block.
+    pub const fn params_uniform_size() -> usize {
+        std::mem::size_of::<ParamsUniform>()
+    }
+
+    /// Estimate the size in bytes for a glyph instance buffer.
+    pub const fn glyph_instance_size() -> usize {
+        std::mem::size_of::<SdfGlyphInstance>()
+    }
+}
+
+// ===========================================================================
 // Unit tests
-// ---------------------------------------------------------------------------
+// ===========================================================================
 
 #[cfg(test)]
 mod tests {
@@ -614,11 +1419,312 @@ mod tests {
     }
 
     #[test]
+    fn glyph_instance_size() {
+        let size = Renderer::glyph_instance_size();
+        assert_eq!(size, std::mem::size_of::<SdfGlyphInstance>());
+    }
+
+    #[test]
     fn update_params_from_snapshot_no_panic() {
         let mut renderer = Renderer::new(RendererConfig::default());
         let doc = noat_core::Document::default();
         renderer.update_params_from_snapshot(doc.snapshot());
         // Should not panic and params should be updated
         assert_eq!(renderer.params().content_seed, 4321.0);
+    }
+
+    #[test]
+    fn glyph_atlas_add_and_find() {
+        let mut atlas = GlyphAtlas::new(1024, 1024);
+        let entry = atlas.add(42, 64, 64, 0, 0, 64).unwrap();
+        assert_eq!(entry.glyph_id, 42);
+        assert_eq!(entry.atlas_x, 0);
+        assert_eq!(entry.atlas_y, 0);
+        assert_eq!(entry.atlas_w, 64);
+        assert_eq!(entry.atlas_h, 64);
+
+        // Find existing entry
+        let found = atlas.find(42).unwrap();
+        assert_eq!(found.glyph_id, 42);
+
+        // Adding same entry again returns the same entry
+        let entry2 = atlas.add(42, 64, 64, 0, 0, 64).unwrap();
+        assert_eq!(entry2.atlas_x, entry.atlas_x);
+        assert_eq!(entry2.atlas_y, entry.atlas_y);
+    }
+
+    #[test]
+    fn glyph_atlas_row_packing() {
+        let mut atlas = GlyphAtlas::new(100, 100);
+        // Add entries that fill the first row
+        atlas.add(1, 50, 30, 0, 0, 50).unwrap();
+        atlas.add(2, 50, 30, 0, 0, 50).unwrap();
+        // Third entry should wrap to next row
+        let entry = atlas.add(3, 50, 30, 0, 0, 50).unwrap();
+        assert_eq!(entry.atlas_x, 0);
+        assert_eq!(entry.atlas_y, 30);
+    }
+
+    #[test]
+    fn glyph_atlas_full_returns_none() {
+        let mut atlas = GlyphAtlas::new(10, 10);
+        // Fill the entire atlas
+        atlas.add(1, 10, 10, 0, 0, 10).unwrap();
+        // Second entry should fail (atlas full)
+        let result = atlas.add(2, 10, 10, 0, 0, 10);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn dirty_region_tracker() {
+        let mut tracker = DirtyRegionTracker::new();
+        assert_eq!(tracker.dirty_region_count(), 0);
+
+        tracker.mark_dirty(0, 5, 1);
+        assert_eq!(tracker.dirty_region_count(), 1);
+        assert!(tracker.is_dirty(2));
+        assert!(!tracker.is_dirty(5));
+
+        tracker.mark_dirty(10, 15, 2);
+        assert!(tracker.is_dirty(12));
+        assert_eq!(tracker.dirty_region_count(), 2);
+
+        let regions = tracker.take_dirty_regions();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(tracker.dirty_region_count(), 0);
+        assert!(!tracker.is_dirty(2));
+    }
+}
+
+// ===========================================================================
+// GPU initialization diagnostics (host)
+// ===========================================================================
+//
+// Exercises the real wgpu Instance -> Adapter -> Device -> Queue path
+// without requiring a native surface. On hosts without a Vulkan/GLES ICD
+// the adapter lookup simply fails and the test logs that fact rather than
+// failing, so CI on headless runners stays green.
+#[cfg(test)]
+mod gpu_init {
+    use super::{GLYPH_FRAG_WGSL, GLYPH_VERTEX_WGSL, PAPER_FRAG_WGSL, PAPER_VERTEX_WGSL};
+
+    #[tokio::test]
+    async fn gpu_init_creates_instance_adapter_device_queue() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            flags: wgpu::InstanceFlags::empty(),
+            backend_options: Default::default(),
+            display: None,
+            memory_budget_thresholds: Default::default(),
+        });
+
+        let adapter = match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("no wgpu adapter available (Vulkan/GLES): {e}");
+                return;
+            }
+        };
+
+        let info = adapter.get_info();
+        eprintln!(
+            "wgpu adapter: name={} backend={:?} device_type={:?} \
+             vendor=0x{:04x} device=0x{:04x} driver={} subgroup_min={}",
+            info.name,
+            info.backend,
+            info.device_type,
+            info.vendor,
+            info.device,
+            info.driver,
+            info.subgroup_min_size,
+        );
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("noat-gpu-init-test"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .expect("wgpu device creation should succeed when an adapter is available");
+
+        let limits = device.limits();
+        eprintln!(
+            "wgpu device: max_texture_dimension_2d={} max_storage_buffer_binding_size={} \
+             max_uniform_buffer_binding_size={}",
+            limits.max_texture_dimension_2d,
+            limits.max_storage_buffer_binding_size,
+            limits.max_uniform_buffer_binding_size,
+        );
+
+        // Compile all four WGSL shader modules against the real device.
+        let _paper_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("paper-vertex-test"),
+            source: wgpu::ShaderSource::Wgsl(PAPER_VERTEX_WGSL.into()),
+        });
+        let _paper_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("paper-fragment-test"),
+            source: wgpu::ShaderSource::Wgsl(PAPER_FRAG_WGSL.into()),
+        });
+        let _glyph_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glyph-vertex-test"),
+            source: wgpu::ShaderSource::Wgsl(GLYPH_VERTEX_WGSL.into()),
+        });
+        let _glyph_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glyph-fragment-test"),
+            source: wgpu::ShaderSource::Wgsl(GLYPH_FRAG_WGSL.into()),
+        });
+
+        // Bind group layouts mirroring the renderer.
+        let params_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("params-bgl-test"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let glyph_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glyph-bgl-test"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let color_target = |format: wgpu::TextureFormat| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+
+        // Paper pipeline (fullscreen triangle, no vertex buffer).
+        let _paper_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("paper-pipeline-test"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("paper-layout-test"),
+                    immediate_size: 0,
+                    bind_group_layouts: &[Some(&params_bgl)],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &_paper_vs,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &_paper_fs,
+                entry_point: Some("fs_main"),
+                targets: &[color_target(wgpu::TextureFormat::Rgba8Unorm)],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Glyph pipeline (instanced quads).
+        let instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::SdfGlyphInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 8,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 16,
+                    shader_location: 2,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 32,
+                    shader_location: 3,
+                },
+            ],
+        };
+        let _glyph_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("glyph-pipeline-test"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("glyph-layout-test"),
+                    immediate_size: 0,
+                    bind_group_layouts: &[Some(&params_bgl), Some(&glyph_bgl)],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &_glyph_vs,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(instance_layout)],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &_glyph_fs,
+                entry_point: Some("fs_main"),
+                targets: &[color_target(wgpu::TextureFormat::Rgba8Unorm)],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        drop(queue);
+        drop(device);
     }
 }
