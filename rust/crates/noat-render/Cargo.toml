@@ -12,5 +12,9 @@ thiserror = { workspace = true }
 noat-core = { workspace = true }
 noat-layout = { workspace = true }
 
+[features]
+default = []
+gpu_hardware = []
+
 [dev-dependencies]
 tokio = { workspace = true }

@@ -12,8 +12,11 @@ jni = { workspace = true }
 thiserror = { workspace = true }
 noat-core = { workspace = true }
 noat-render = { workspace = true }
+wgpu = { workspace = true }
+futures = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 raw-window-handle = { workspace = true }
+ndk-sys = { workspace = true }
 
 [dev-dependencies]

@@ -778,6 +778,7 @@ impl DirtyRegionTracker {
 /// renderer; they are accessed through methods rather than read directly.
 #[allow(dead_code)]
 pub struct RenderResources {
+    instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
@@ -812,19 +813,15 @@ pub struct RenderResources {
 
 impl RenderResources {
     /// Create GPU resources for the given surface.
+    ///
+    /// The caller owns the [`wgpu::Instance`] and must ensure it outlives
+    /// the returned [`RenderResources`] (the surface is tied to the instance).
     pub async fn new(
+        instance: wgpu::Instance,
         surface: wgpu::Surface<'static>,
         width: u32,
         height: u32,
     ) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            flags: wgpu::InstanceFlags::empty(),
-            backend_options: Default::default(),
-            display: None,
-            memory_budget_thresholds: Default::default(),
-        });
-
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1098,6 +1095,7 @@ impl RenderResources {
         });
 
         Ok(Self {
+            instance,
             device,
             queue,
             surface,
@@ -1286,13 +1284,18 @@ impl Renderer {
 
     /// Initialize wgpu device and surface resources.
     ///
+    /// The caller owns the [`wgpu::Instance`] and must ensure it outlives
+    /// the surface (the surface is tied to the instance). The instance is
+    /// stored internally and dropped when [`RenderResources`] is dropped.
+    ///
     /// Must be called before [`Self::render_frame`].
     pub async fn init_device(
         &mut self,
+        instance: wgpu::Instance,
         surface: wgpu::Surface<'static>,
     ) -> Result<(), RenderError> {
         let resources =
-            RenderResources::new(surface, self.config.width, self.config.height).await?;
+            RenderResources::new(instance, surface, self.config.width, self.config.height).await?;
         self.resources = Some(resources);
         self.update_params_from_snapshot_params();
         Ok(())
@@ -1497,19 +1500,47 @@ mod tests {
 }
 
 // ===========================================================================
-// GPU initialization diagnostics (host)
+// GPU initialization and rendering verification
 // ===========================================================================
-//
-// Exercises the real wgpu Instance -> Adapter -> Device -> Queue path
-// without requiring a native surface. On hosts without a Vulkan/GLES ICD
-// the adapter lookup simply fails and the test logs that fact rather than
-// failing, so CI on headless runners stays green.
+
+// These tests exercise the real wgpu Instance -> Adapter -> Device -> Queue
+// path and, when the `gpu_hardware` feature is enabled, actually render to
+// an offscreen texture and read back pixels to verify GPU output.
+
+// Ordinary headless CI: `gpu_init_basic` always runs and only checks that the
+// wgpu Instance API is usable. It does not require a GPU adapter, so headless
+// runners stay green.
+
+// Hardware-required: `gpu_render_readback` is gated behind the `gpu_hardware`
+// feature. It requires a real adapter (fails if missing), creates a device,
+// builds both pipelines, renders a frame to an offscreen texture, reads it
+// back, and verifies the output contains rendered content.
+
 #[cfg(test)]
 mod gpu_init {
-    use super::{GLYPH_FRAG_WGSL, GLYPH_VERTEX_WGSL, PAPER_FRAG_WGSL, PAPER_VERTEX_WGSL};
+    // --- Mandatory host test: Instance API is usable (no GPU required) ---
 
     #[tokio::test]
-    async fn gpu_init_creates_instance_adapter_device_queue() {
+    async fn gpu_init_basic_creates_instance() {
+        let _instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            flags: wgpu::InstanceFlags::empty(),
+            backend_options: Default::default(),
+            display: None,
+            memory_budget_thresholds: Default::default(),
+        });
+    }
+
+    // --- Hardware-required test: full init + render + readback ---
+
+    #[cfg(feature = "gpu_hardware")]
+    #[tokio::test]
+    async fn gpu_render_readback_verifies_mali_g610() {
+        use super::{
+            GLYPH_FRAG_WGSL, GLYPH_VERTEX_WGSL, PAPER_FRAG_WGSL, PAPER_VERTEX_WGSL, ParamsUniform,
+            SdfGlyphInstance,
+        };
+        use wgpu::util::DeviceExt;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
             flags: wgpu::InstanceFlags::empty(),
@@ -1518,7 +1549,8 @@ mod gpu_init {
             memory_budget_thresholds: Default::default(),
         });
 
-        let adapter = match instance
+        // Missing adapters FAIL the dedicated GPU test.
+        let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
@@ -1526,13 +1558,7 @@ mod gpu_init {
                 apply_limit_buckets: false,
             })
             .await
-        {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("no wgpu adapter available (Vulkan/GLES): {e}");
-                return;
-            }
-        };
+            .expect("no wgpu adapter available; GPU hardware required");
 
         let info = adapter.get_info();
         eprintln!(
@@ -1547,9 +1573,27 @@ mod gpu_init {
             info.subgroup_min_size,
         );
 
+        // Record adapter identity for Mali-G610 verification.
+        assert_eq!(
+            info.backend,
+            wgpu::Backend::Vulkan,
+            "expected Vulkan backend"
+        );
+        assert_eq!(
+            info.vendor, 0x13b5,
+            "expected ARM/Mali vendor ID 0x13b5, got 0x{:04x}",
+            info.vendor
+        );
+        assert!(
+            info.name.to_lowercase().contains("mali"),
+            "expected Mali adapter name, got: {}",
+            info.name
+        );
+
+        // Device creation verified.
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: Some("noat-gpu-init-test"),
+                label: Some("noat-gpu-render-test"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
@@ -1557,7 +1601,7 @@ mod gpu_init {
                 trace: wgpu::Trace::Off,
             })
             .await
-            .expect("wgpu device creation should succeed when an adapter is available");
+            .expect("wgpu device creation should succeed");
 
         let limits = device.limits();
         eprintln!(
@@ -1569,19 +1613,19 @@ mod gpu_init {
         );
 
         // Compile all four WGSL shader modules against the real device.
-        let _paper_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let paper_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("paper-vertex-test"),
             source: wgpu::ShaderSource::Wgsl(PAPER_VERTEX_WGSL.into()),
         });
-        let _paper_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let paper_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("paper-fragment-test"),
             source: wgpu::ShaderSource::Wgsl(PAPER_FRAG_WGSL.into()),
         });
-        let _glyph_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let glyph_vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glyph-vertex-test"),
             source: wgpu::ShaderSource::Wgsl(GLYPH_VERTEX_WGSL.into()),
         });
-        let _glyph_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let glyph_fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glyph-fragment-test"),
             source: wgpu::ShaderSource::Wgsl(GLYPH_FRAG_WGSL.into()),
         });
@@ -1640,8 +1684,8 @@ mod gpu_init {
             })
         };
 
-        // Paper pipeline (fullscreen triangle, no vertex buffer).
-        let _paper_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // Both pipelines are created.
+        let paper_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("paper-pipeline-test"),
             layout: Some(
                 &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1651,13 +1695,13 @@ mod gpu_init {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &_paper_vs,
+                module: &paper_vs,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &_paper_fs,
+                module: &paper_fs,
                 entry_point: Some("fs_main"),
                 targets: &[color_target(wgpu::TextureFormat::Rgba8Unorm)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1669,9 +1713,8 @@ mod gpu_init {
             cache: None,
         });
 
-        // Glyph pipeline (instanced quads).
         let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<crate::SdfGlyphInstance>() as u64,
+            array_stride: std::mem::size_of::<SdfGlyphInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &[
                 wgpu::VertexAttribute {
@@ -1706,13 +1749,13 @@ mod gpu_init {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &_glyph_vs,
+                module: &glyph_vs,
                 entry_point: Some("vs_main"),
                 buffers: &[Some(instance_layout)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &_glyph_fs,
+                module: &glyph_fs,
                 entry_point: Some("fs_main"),
                 targets: &[color_target(wgpu::TextureFormat::Rgba8Unorm)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1723,6 +1766,188 @@ mod gpu_init {
             multiview_mask: None,
             cache: None,
         });
+
+        // --- Offscreen render to texture ---
+        let width: u32 = 256;
+        let height: u32 = 256;
+
+        let offscreen_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-render-target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let offscreen_view = offscreen_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Params uniform buffer (default params).
+        let params = ParamsUniform::default();
+        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("params-buffer-test"),
+            contents: bytemuck::bytes_of(&params),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        let params_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("params-bind-group-test"),
+            layout: &params_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: params_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Staging buffer for readback (MAP_READ + COPY_DST).
+        let readback_size = (width * height * 4) as wgpu::BufferAddress;
+        let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback-staging"),
+            size: readback_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("render-readback-encoder"),
+        });
+
+        // Render paper to offscreen texture.
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("paper-offscreen-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &offscreen_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_pipeline(&paper_pipeline);
+            render_pass.set_bind_group(0, &params_bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+
+        // Copy offscreen texture to staging buffer for readback.
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &offscreen_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        // --- Readback and verify ---
+        let buffer_slice = readback_buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+
+        // Poll device until map_async completes.
+        loop {
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .expect("device.poll should succeed");
+            if let Ok(result) = rx.try_recv() {
+                result.expect("buffer map_async should succeed");
+                break;
+            }
+        }
+
+        let data = buffer_slice
+            .get_mapped_range()
+            .expect("get_mapped_range should succeed");
+        assert_eq!(data.len(), readback_size as usize);
+
+        // Verify: paper shader outputs alpha=1.0, so every 4th byte should be 255.
+        // RGB should not be all zeros (rendering happened).
+        let mut alpha_ok = true;
+        let mut non_black_pixels = 0u32;
+        let mut total_r: u64 = 0;
+        let mut total_g: u64 = 0;
+        let mut total_b: u64 = 0;
+        let pixel_count = (width * height) as usize;
+
+        for i in (0..data.len()).step_by(4) {
+            let r = data[i] as u64;
+            let g = data[i + 1] as u64;
+            let b = data[i + 2] as u64;
+            let a = data[i + 3];
+
+            if a != 255 {
+                alpha_ok = false;
+            }
+            if r > 0 || g > 0 || b > 0 {
+                non_black_pixels += 1;
+            }
+            total_r += r;
+            total_g += g;
+            total_b += b;
+        }
+
+        drop(data);
+        readback_buffer.unmap();
+
+        eprintln!(
+            "readback: pixels={} non_black={} avg_r={:.1} avg_g={:.1} avg_b={:.1} alpha_ok={}",
+            pixel_count,
+            non_black_pixels,
+            total_r / pixel_count as u64,
+            total_g / pixel_count as u64,
+            total_b / pixel_count as u64,
+            alpha_ok,
+        );
+
+        assert!(
+            alpha_ok,
+            "paper shader should output alpha=1.0 for all pixels"
+        );
+        assert!(
+            non_black_pixels > 0,
+            "rendered output should contain non-black pixels"
+        );
+        assert!(
+            total_r > 0 && total_g > 0 && total_b > 0,
+            "paper color should have non-zero RGB channels"
+        );
 
         drop(queue);
         drop(device);

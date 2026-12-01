@@ -63,21 +63,59 @@ impl NativeRenderState {
     }
 }
 
-/// Initialize the native renderer with surface dimensions.
+/// Initialize the native renderer with an Android native window.
 ///
-/// Called from JNI when the Android surface is created.
-pub fn init_renderer(
+/// Creates a wgpu [`Instance`] and [`Surface`] from the ANativeWindow,
+/// then initializes the adapter, device, and queue against the surface.
+///
+/// # Safety
+///
+/// `window` must be a valid non-null pointer to an `ANativeWindow` that
+/// remains valid for the lifetime of the renderer.
+pub unsafe fn init_renderer(
     state: &mut NativeRenderState,
+    window: *mut ndk_sys::ANativeWindow,
     width: u32,
     height: u32,
 ) -> Result<(), AndroidError> {
-    let config = RendererConfig {
+    if window.is_null() {
+        return Err(AndroidError::InvalidSurfaceHandle);
+    }
+
+    // Create wgpu instance.
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        flags: wgpu::InstanceFlags::empty(),
+        backend_options: Default::default(),
+        display: None,
+        memory_budget_thresholds: Default::default(),
+    });
+
+    // Build Android raw window handle from the ANativeWindow pointer.
+    let raw_window_handle = raw_window_handle::AndroidNdkWindowHandle::new(
+        std::ptr::NonNull::new(window as *mut std::ffi::c_void).unwrap(),
+    )
+    .into();
+
+    let surface_target = wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: None,
+        raw_window_handle,
+    };
+
+    // Create surface from the Android window handle.
+    let surface = unsafe { instance.create_surface_unsafe(surface_target) }
+        .map_err(|e| AndroidError::Jni(format!("create surface: {e:?}")))?;
+
+    let mut renderer = Renderer::new(RendererConfig {
         width,
         height,
         ..RendererConfig::default()
-    };
-    let renderer = Renderer::new(config);
+    });
+    futures::executor::block_on(renderer.init_device(instance, surface))
+        .map_err(AndroidError::Render)?;
+
     state.renderer = Some(renderer);
+
     Ok(())
 }
 
@@ -96,6 +134,9 @@ pub fn init_document(
 
 /// Resize the renderer surface.
 pub fn resize(state: &mut NativeRenderState, width: u32, height: u32) -> Result<(), AndroidError> {
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
     if let Some(renderer) = state.renderer.as_mut() {
         renderer.resize(width, height);
     }
@@ -111,12 +152,16 @@ pub fn render_frame(state: &mut NativeRenderState) -> Result<bool, AndroidError>
     };
     match renderer.render_frame() {
         Ok(()) => Ok(true),
-        // The renderer exists but has not been bound to a wgpu surface/device
-        // (init_device requires an ANativeWindow). No frame is rendered; report
-        // false rather than treating it as a failure.
+        // The renderer exists but has not been bound to a wgpu surface/device.
+        // No frame is rendered; report false rather than treating it as a failure.
         Err(RenderError::DeviceCreation(msg)) if msg == "renderer not initialized" => Ok(false),
         Err(e) => Err(AndroidError::Render(e)),
     }
+}
+
+/// Shut down the renderer and release all GPU resources.
+pub fn shutdown(state: &mut NativeRenderState) {
+    state.renderer = None;
 }
 
 /// Get document text length (in UTF-8 bytes) for JNI round-trip.
@@ -134,18 +179,12 @@ pub fn document_revision(state: &NativeRenderState) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// JNI exported function signatures (documentation only)
-//
-// These are the JNI entry points exposed to the Kotlin shell:
-//   Java_com_example_noat_PaperLib_paperInitWithSurface
-//   Java_com_example_noat_PaperLib_paperRenderFrame
-//   Java_com_example_noat_PaperLib_paperResize
-//   Java_com_example_noat_PaperLib_paperShutdown
-//   Java_com_example_noat_PaperLib_paperTextInsert
-//   ... (see DECISIONS.md Phase 7.2 for full list)
+// JNI exported functions
 // ---------------------------------------------------------------------------
 
-/// JNI: paperInitWithSurface - initialize native renderer with surface.
+/// JNI: paperInitWithSurface - initialize native renderer with Android surface.
+///
+/// Kotlin signature: `external fun paperInitWithSurface(surface: Surface): Unit`
 ///
 /// # Safety
 ///
@@ -155,23 +194,65 @@ pub fn document_revision(state: &NativeRenderState) -> u64 {
 pub unsafe extern "C" fn paper_init_with_surface(
     env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
-    width: jni::sys::jint,
-    height: jni::sys::jint,
+    surface: jni::sys::jobject,
     handle: jni::sys::jlong,
 ) -> jni::sys::jboolean {
-    let _ = env;
     if handle == 0 {
         return jni::sys::JNI_FALSE;
     }
-    // `handle` is a pointer to a [`NativeRenderState`] owned by the embedder.
+
+    // Convert the Java Surface to an ANativeWindow.
+    let window = unsafe { ndk_sys::ANativeWindow_fromSurface(env as *mut _, surface) };
+    if window.is_null() {
+        return jni::sys::JNI_FALSE;
+    }
+
     let state = unsafe { &mut *(handle as *mut NativeRenderState) };
-    match init_renderer(state, width as u32, height as u32) {
+
+    // Get surface dimensions from the native window.
+    let width = unsafe { ndk_sys::ANativeWindow_getWidth(window) } as u32;
+    let height = unsafe { ndk_sys::ANativeWindow_getHeight(window) } as u32;
+
+    let result = unsafe { init_renderer(state, window, width, height) };
+
+    // ANativeWindow_fromSurface returns a reference we must release.
+    unsafe {
+        ndk_sys::ANativeWindow_release(window);
+    }
+
+    match result {
         Ok(()) => jni::sys::JNI_TRUE,
         Err(_) => jni::sys::JNI_FALSE,
     }
 }
 
+/// JNI: paperResize - resize the renderer surface.
+///
+/// Kotlin signature: `external fun paperResize(width: Int, height: Int): Unit`
+///
+/// # Safety
+///
+/// Caller must ensure `env` is valid for the current thread and `handle`
+/// points to valid native render state.
+#[allow(deprecated)]
+pub unsafe extern "C" fn paper_resize(
+    env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    handle: jni::sys::jlong,
+) {
+    let _ = env;
+    if handle == 0 {
+        return;
+    }
+    let state = unsafe { &mut *(handle as *mut NativeRenderState) };
+    let _ = resize(state, width as u32, height as u32);
+}
+
 /// JNI: paperRenderFrame - render one frame.
+///
+/// Kotlin signature: `external fun paperRenderFrame(): Unit`
 ///
 /// # Safety
 ///
@@ -191,6 +272,28 @@ pub unsafe extern "C" fn paper_render_frame(
     let _ = render_frame(state);
 }
 
+/// JNI: paperShutdown - shut down the native renderer.
+///
+/// Kotlin signature: `external fun paperShutdown(): Unit`
+///
+/// # Safety
+///
+/// Caller must ensure `env` is valid for the current thread and `handle`
+/// points to valid native render state.
+#[allow(deprecated)]
+pub unsafe extern "C" fn paper_shutdown(
+    env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+    handle: jni::sys::jlong,
+) {
+    let _ = env;
+    if handle == 0 {
+        return;
+    }
+    let state = unsafe { &mut *(handle as *mut NativeRenderState) };
+    shutdown(state);
+}
+
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
@@ -205,14 +308,6 @@ mod tests {
         assert!(state.renderer().is_none());
         assert!(state.document().is_none());
         assert_eq!(state.handle.0, 0);
-    }
-
-    #[test]
-    fn init_renderer_sets_state() {
-        let mut state = NativeRenderState::new(NativeRendererHandle(1));
-        let result = init_renderer(&mut state, 720, 1280);
-        assert!(result.is_ok());
-        assert!(state.renderer().is_some());
     }
 
     #[test]
@@ -238,16 +333,10 @@ mod tests {
     }
 
     #[test]
-    fn render_frame_without_surface_returns_false() {
-        // `init_renderer` only allocates the Renderer; binding it to a real
-        // wgpu surface/device requires `init_device` with an ANativeWindow,
-        // which is not available in a host unit test. Therefore no frame is
-        // rendered and render_frame reports false rather than faking success.
+    fn resize_zero_dimensions_no_op() {
         let mut state = NativeRenderState::new(NativeRendererHandle(0));
-        init_renderer(&mut state, 720, 1280).unwrap();
-        init_document(&mut state, Some("test".to_string())).unwrap();
-        let result = render_frame(&mut state).unwrap();
-        assert!(!result);
+        let result = resize(&mut state, 0, 0);
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -255,5 +344,16 @@ mod tests {
         let mut state = NativeRenderState::new(NativeRendererHandle(0));
         let result = resize(&mut state, 1080, 1920);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn init_renderer_with_null_window_returns_error() {
+        let mut state = NativeRenderState::new(NativeRendererHandle(0));
+        let result = unsafe { init_renderer(&mut state, std::ptr::null_mut(), 720, 1280) };
+        assert!(result.is_err());
+        assert!(matches!(
+            result.unwrap_err(),
+            AndroidError::InvalidSurfaceHandle
+        ));
     }
 }
