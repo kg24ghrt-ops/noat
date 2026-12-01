@@ -20,6 +20,8 @@ import kotlin.math.max
  *
  * Observes Editable changes, coalesces rapid updates during batch editing,
  * and publishes the latest snapshot via JNI.
+ *
+ * Thread safety: All methods must be called on the main thread.
  */
 class EditorSnapshotPublisher(
     private val paperLib: PaperLib,
@@ -39,11 +41,11 @@ class EditorSnapshotPublisher(
     /** Reentrancy guard to prevent feedback loops. */
     private var isPublishing = false
 
+    /** Pending snapshot to publish after current publish completes. */
+    private var pendingSnapshot: EditorSnapshot? = null
+
     /** Tracks whether we're inside a batch edit. */
     private var batchDepth = 0
-
-    /** Pending snapshot to publish after batch ends. */
-    private var pendingSnapshot: EditorSnapshot? = null
 
     /** Flow for debugging/observation. */
     private val snapshotFlow = MutableSharedFlow<EditorSnapshot>(replay = 1)
@@ -51,31 +53,30 @@ class EditorSnapshotPublisher(
 
     /** Captures snapshot from Editable and publishes if changed. */
     fun onTextChanged(editable: Editable) {
-        if (isPublishing) return
         updateFromEditable(editable)
         publishIfChanged()
     }
 
     /** Captures snapshot from Editable and publishes if changed. */
     fun onSelectionChanged(editable: Editable, selStart: Int, selEnd: Int) {
-        if (isPublishing) return
         updateSelectionFromEditable(editable, selStart, selEnd)
         publishIfChanged()
     }
 
-    /** Called when batch edit begins. */
+    /** Called when batch edit begins. Must be called AFTER super.beginBatchEdit() succeeds. */
     fun onBeginBatchEdit() {
         batchDepth++
     }
 
-    /** Called when batch edit ends. */
+    /** Called when batch edit ends. Must be called AFTER super.endBatchEdit() succeeds. */
     fun onEndBatchEdit(editable: Editable) {
         batchDepth = max(0, batchDepth - 1)
         if (batchDepth == 0) {
             // Batch ended, publish any pending snapshot
             if (pendingSnapshot != null) {
-                doPublish(pendingSnapshot!!)
+                val snap = pendingSnapshot
                 pendingSnapshot = null
+                doPublish(snap)
             } else {
                 updateFromEditable(editable)
                 publishIfChanged()
@@ -83,33 +84,32 @@ class EditorSnapshotPublisher(
         }
     }
 
+    /** Sets composing region from IME. */
+    fun setComposingRegion(start: Int, end: Int) {
+        currentComposingStart = start
+        currentComposingEnd = end
+        publishIfChanged()
+    }
+
+    /** Clears composing region. */
+    fun clearComposingRegion() {
+        currentComposingStart = -1
+        currentComposingEnd = -1
+        publishIfChanged()
+    }
+
     /** Updates internal state from Editable. */
     private fun updateFromEditable(editable: Editable) {
         currentText = editable.toString()
         updateSelectionFromEditable(editable, Selection.getSelectionStart(editable), Selection.getSelectionEnd(editable))
-        updateComposingFromEditable(editable)
+        // Compose region is tracked via setComposingRegion/clearComposingRegion,
+        // not inferred from SuggestionSpan which is for suggestions, not composing.
     }
 
     /** Updates selection offsets. */
     private fun updateSelectionFromEditable(editable: Editable, selStart: Int, selEnd: Int) {
         currentSelectionStart = selStart.coerceIn(0, editable.length)
         currentSelectionEnd = selEnd.coerceIn(0, editable.length)
-    }
-
-    /** Updates composing region from spans indicating composing text. */
-    private fun updateComposingFromEditable(editable: Editable) {
-        // Check for spans that indicate composing text
-        // SuggestionSpan is commonly used for composing text
-        val spans = editable.getSpans(0, editable.length, SuggestionSpan::class.java)
-        if (spans.isNotEmpty()) {
-            // Use the first composing span
-            val span = spans[0]
-            currentComposingStart = editable.getSpanStart(span)
-            currentComposingEnd = editable.getSpanEnd(span)
-        } else {
-            currentComposingStart = -1
-            currentComposingEnd = -1
-        }
     }
 
     /** Creates snapshot from current state. */
@@ -127,6 +127,12 @@ class EditorSnapshotPublisher(
 
     /** Publishes snapshot if content changed. */
     private fun publishIfChanged() {
+        if (isPublishing) {
+            // Queue the snapshot; it will be published after current publish completes.
+            val snapshot = createSnapshot()
+            pendingSnapshot = snapshot
+            return
+        }
         val snapshot = createSnapshot()
         if (batchDepth > 0) {
             pendingSnapshot = snapshot
@@ -163,6 +169,12 @@ class EditorSnapshotPublisher(
                 Log.e("NOAT/Input", "JNI error publishing snapshot", e)
             } finally {
                 isPublishing = false
+                // If a snapshot was queued while publishing, publish it now.
+                val pending = pendingSnapshot
+                pendingSnapshot = null
+                if (pending != null) {
+                    doPublish(pending)
+                }
             }
         }
     }

@@ -1454,6 +1454,75 @@ impl Renderer {
         }
     }
 
+    /// Upload SDF atlas texture data to the GPU.
+    ///
+    /// Replaces the existing atlas texture with new RGBA8 data. The
+    /// texture, view, and sampler are recreated with the given dimensions.
+    pub fn set_atlas_texture(
+        &mut self,
+        rgba8: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderError> {
+        let Some(ref mut resources) = self.resources else {
+            return Err(RenderError::DeviceCreation(
+                "renderer not initialized".to_string(),
+            ));
+        };
+
+        let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph-atlas"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = resources.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atlas-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        resources.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba8,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        resources.atlas_texture = texture;
+        resources.atlas_texture_view = view;
+        resources.atlas_sampler = sampler;
+
+        Ok(())
+    }
+
     /// Estimate the uniform buffer size in bytes for the params block.
     pub const fn params_uniform_size() -> usize {
         std::mem::size_of::<ParamsUniform>()

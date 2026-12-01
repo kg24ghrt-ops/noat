@@ -1308,6 +1308,38 @@ impl SdfGlyphInstance {
     /// Size in bytes (48).
     pub const SIZE: usize = std::mem::size_of::<Self>();
 
+    /// Compile-time check: WGSL reads 8 floats per instance
+    /// (pos_x, pos_y, scale_x, scale_y, color_r, color_g, color_b, color_a)
+    /// at offsets 0, 8, 16 bytes. Rotation (offset 32) and cluster_id
+    /// (offset 36) are stored but not yet read by the vertex shader.
+    const _OFFSET_POS_X: usize = 0;
+    const _OFFSET_POS_Y: usize = 4;
+    const _OFFSET_SCALE_X: usize = 8;
+    const _OFFSET_SCALE_Y: usize = 12;
+    const _OFFSET_COLOR_R: usize = 16;
+    const _OFFSET_COLOR_G: usize = 20;
+    const _OFFSET_COLOR_B: usize = 24;
+    const _OFFSET_COLOR_A: usize = 28;
+    const _OFFSET_ROTATION: usize = 32;
+    const _OFFSET_CLUSTER_ID: usize = 36;
+
+    /// Verify struct layout matches WGSL vertex attribute layout.
+    const _LAYOUT_CHECK: () = {
+        assert!(std::mem::size_of::<SdfGlyphInstance>() == 48);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pos_x) == 0);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pos_y) == 4);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, scale_x) == 8);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, scale_y) == 12);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_r) == 16);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_g) == 20);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_b) == 24);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_a) == 28);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, rotation) == 32);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, cluster_id) == 36);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pad0) == 40);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pad1) == 44);
+    };
+
     /// Create a positioned glyph instance from layout output.
     pub fn new(
         pos_x: f32,

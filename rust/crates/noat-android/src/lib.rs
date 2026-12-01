@@ -33,8 +33,10 @@ use ndk_sys as ndk;
 use raw_window_handle::AndroidNdkWindowHandle;
 
 use noat_core::{Document, DocumentError};
+use noat_font::{AtlasGlyph, bake_sdf_atlas};
 use noat_render::SdfGlyphInstance as RenderSdfGlyphInstance;
 use noat_render::{RenderError, Renderer, RendererConfig};
+use noat_shaping::{Direction, Script, shape_text};
 use once_cell::sync::Lazy;
 use std::sync::Mutex;
 use thiserror::Error;
@@ -67,22 +69,11 @@ unsafe impl Sync for NativeWindow {}
 /// functions operate on this single shared instance.
 static RENDER_STATE: Lazy<Mutex<Option<NativeRenderState>>> = Lazy::new(|| Mutex::new(None));
 
-/// Global reference to the Android AssetManager, set via `paperSetAssetManager`.
-///
-/// Stored as a raw `jobject` wrapped in a Send+Sync struct because
-/// `NewGlobalRef` requires a `JNIEnv*` which is only available inside
-/// JNI calls. The global reference is created in `paperSetAssetManager`
-/// and released in `paperShutdown`.
-#[derive(Debug)]
-#[allow(dead_code)]
-struct GlobalJniRef(jni::sys::jobject);
+/// Android AAssetManager pointer wrapped to be Send + Sync.
+pub struct AssetManagerPtr(*mut ndk::AAssetManager);
 
-unsafe impl Send for GlobalJniRef {}
-unsafe impl Sync for GlobalJniRef {}
-
-static ASSET_MANAGER: Lazy<Mutex<Option<GlobalJniRef>>> = Lazy::new(|| Mutex::new(None));
-
-/// Native render state owned by the Android embedder.
+unsafe impl Send for AssetManagerPtr {}
+unsafe impl Sync for AssetManagerPtr {}
 #[derive(Default)]
 pub struct NativeRenderState {
     pub renderer: Option<Renderer>,
@@ -92,6 +83,21 @@ pub struct NativeRenderState {
     pub window: Option<NativeWindow>,
     /// GPU instance buffer for SDF glyph rendering (pending upload).
     pub instances: Vec<RenderSdfGlyphInstance>,
+    /// Android AAssetManager for loading font assets.
+    pub asset_manager: Option<AssetManagerPtr>,
+    /// Baked SDF atlas texture (uploaded to GPU).
+    pub atlas_texture: Option<wgpu::Texture>,
+    /// Atlas texture view for sampling.
+    pub atlas_view: Option<wgpu::TextureView>,
+    /// Atlas sampler for glyph sampling.
+    pub atlas_sampler: Option<wgpu::Sampler>,
+    /// Atlas dimensions in pixels.
+    pub atlas_width: u32,
+    pub atlas_height: u32,
+    /// Raw RGBA8 atlas data, held between prepare and set calls.
+    pub atlas_data: Option<Vec<u8>>,
+    /// Baked glyph entries from the atlas (maps glyph_id to atlas rect + UVs).
+    pub atlas_entries: Vec<noat_font::AtlasGlyph>,
 }
 
 impl NativeRenderState {
@@ -205,6 +211,117 @@ unsafe fn window_dimensions(window: *mut ndk::ANativeWindow) -> (u32, u32) {
     }
 }
 
+/// Load a font asset from the Android asset manager.
+///
+/// Returns the raw font bytes, or None if the asset cannot be opened.
+#[cfg(target_os = "android")]
+unsafe fn load_font_asset(
+    asset_manager: *mut ndk::AAssetManager,
+    font_name: &str,
+) -> Option<Vec<u8>> {
+    if asset_manager.is_null() {
+        return None;
+    }
+    let font_name_c = std::ffi::CString::new(font_name).ok()?;
+    let asset = unsafe {
+        ndk::AAssetManager_open(
+            asset_manager,
+            font_name_c.as_ptr(),
+            ndk::AASSET_MODE_BUFFER as i32,
+        )
+    };
+    if asset.is_null() {
+        return None;
+    }
+    let len = unsafe { ndk::AAsset_getLength(asset) } as usize;
+    let buf = unsafe { ndk::AAsset_getBuffer(asset) };
+    if buf.is_null() {
+        unsafe { ndk::AAsset_close(asset) };
+        return None;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(buf as *const u8, len) };
+    let data = slice.to_vec();
+    unsafe { ndk::AAsset_close(asset) };
+    Some(data)
+}
+
+#[cfg(not(target_os = "android"))]
+unsafe fn load_font_asset(
+    _asset_manager: *mut std::ffi::c_void,
+    _font_name: &str,
+) -> Option<Vec<u8>> {
+    None
+}
+
+/// Map a Kotlin script string to noat_shaping::Script.
+fn script_from_kotlin(s: &str) -> Script {
+    match s {
+        "Latn" | "latin" => Script::Latin,
+        "Mymr" | "myanmar" => Script::Myanmar,
+        "Zyyy" | "common" => Script::Common,
+        _ => Script::Unknown,
+    }
+}
+
+/// Map a Kotlin direction string to noat_shaping::Direction.
+fn direction_from_kotlin(s: &str) -> Direction {
+    match s {
+        "ltr" => Direction::Ltr,
+        "rtl" => Direction::Rtl,
+        _ => Direction::Ltr,
+    }
+}
+
+/// Read a Java IntArray into a Vec<i32>.
+///
+/// Returns None if the array is null or empty.
+#[cfg(target_os = "android")]
+fn read_int_array(env: *mut jni::sys::JNIEnv, array: jni::sys::jintArray) -> Option<Vec<i32>> {
+    if array.is_null() {
+        return None;
+    }
+    let functions = unsafe { &*(*env) };
+    let get_array_length = unsafe { functions.v1_4.GetArrayLength };
+    let len = unsafe { get_array_length(env, array as jni::sys::jarray) } as usize;
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let mut elements: Vec<i32> = vec![0; len];
+    let get_int_array_region = unsafe { functions.v1_6.GetIntArrayRegion };
+    unsafe {
+        get_int_array_region(env, array, 0, len as jni::sys::jsize, elements.as_mut_ptr());
+    }
+    if let Some(err) = check_jni_exception(env) {
+        eprintln!("JNI GetIntArrayRegion failed: {err}");
+        return None;
+    }
+    Some(elements)
+}
+
+#[cfg(not(target_os = "android"))]
+fn read_int_array(_env: *mut jni::sys::JNIEnv, _array: jni::sys::jintArray) -> Option<Vec<i32>> {
+    None
+}
+
+/// Bake an SDF atlas for the given glyph IDs at `ppem` pixels per em.
+///
+/// Returns the atlas RGBA8 data, dimensions, and per-glyph entries.
+fn bake_atlas(
+    font_data: &[u8],
+    glyph_ids: &[u32],
+    ppem: f32,
+    supersample: i32,
+) -> Result<(Vec<u8>, u32, u32, Vec<AtlasGlyph>), String> {
+    let result = bake_sdf_atlas(font_data, glyph_ids, ppem, supersample, 0)
+        .map_err(|e| format!("atlas bake failed: {e}"))?;
+    Ok((
+        result.atlas_rgba8,
+        result.atlas_width as u32,
+        result.atlas_height as u32,
+        result.glyphs,
+    ))
+}
+
 /// Platform-specific dimension stub for non-Android targets.
 #[cfg(not(target_os = "android"))]
 unsafe fn window_from_surface(
@@ -282,6 +399,14 @@ pub unsafe fn init_renderer(
         document: Some(doc),
         window: Some(NativeWindow(window)),
         instances: Vec::new(),
+        asset_manager: None,
+        atlas_texture: None,
+        atlas_view: None,
+        atlas_sampler: None,
+        atlas_width: 0,
+        atlas_height: 0,
+        atlas_entries: Vec::new(),
+        atlas_data: None,
     });
 
     Ok(())
@@ -302,6 +427,14 @@ pub fn init_document(text: Option<String>) -> Result<(), AndroidError> {
             document: Some(doc),
             window: None,
             instances: Vec::new(),
+            asset_manager: None,
+            atlas_texture: None,
+            atlas_view: None,
+            atlas_sampler: None,
+            atlas_width: 0,
+            atlas_height: 0,
+            atlas_entries: Vec::new(),
+            atlas_data: None,
         });
     }
     Ok(())
@@ -354,19 +487,20 @@ pub fn shutdown() {
         }
         *state = None;
     }
-    // Release the global AssetManager reference.
-    // Note: we don't have JNIEnv here to call DeleteGlobalRef.
-    // The reference will leak until process exit. This is acceptable
-    // because shutdown() is called once at app exit.
-    if let Ok(mut am) = ASSET_MANAGER.lock() {
-        am.take();
-    }
 }
 
 fn shutdown_locked(state: &mut NativeRenderState) {
     state.renderer = None;
     // Document is preserved across surface recreation; only cleared on full shutdown.
     state.instances.clear();
+    // Atlas resources are owned by the renderer; drop them here.
+    state.atlas_texture = None;
+    state.atlas_view = None;
+    state.atlas_sampler = None;
+    state.atlas_width = 0;
+    state.atlas_height = 0;
+    state.atlas_entries.clear();
+    state.atlas_data = None;
     if let Some(NativeWindow(window)) = state.window.take() {
         unsafe {
             release_native_window(window);
@@ -794,32 +928,28 @@ unsafe fn jni_string_to_rust(
 ///
 /// Kotlin: `external fun paperSetAssetManager(assetManager: AssetManager): Unit`
 ///
-/// Stores a global reference to the AssetManager for future font loading.
-/// Font loading from assets requires the `ndk` crate (AAssetManager API)
-/// which is not yet a dependency; this call stores the reference for when
-/// that dependency is added.
+/// Stores the AAssetManager pointer for font asset loading.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetAssetManager(
-    env: *mut jni::sys::JNIEnv,
+    _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     asset_manager: jni::sys::jobject,
 ) {
     if asset_manager.is_null() {
         return;
     }
-    let functions = unsafe { &*(*env) };
-    let new_global_ref = unsafe { functions.v1_2.NewGlobalRef };
-    let global = unsafe { new_global_ref(env, asset_manager) };
-    if global.is_null() {
-        eprintln!("JNI NewGlobalRef failed for AssetManager");
-        return;
-    }
-    if let Some(err) = check_jni_exception(env) {
-        eprintln!("JNI exception after NewGlobalRef: {err}");
-        return;
-    }
-    let mut am = ASSET_MANAGER.lock().unwrap();
-    *am = Some(GlobalJniRef(global));
+    // AAssetManager is just a jobject in JNI, so we can cast directly.
+    let am = asset_manager as *mut ndk::AAssetManager;
+    // Store the raw pointer in global render state for font loading.
+    let mut state = match lock_state() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let state_mut = match state.as_mut() {
+        Some(s) => s,
+        None => return,
+    };
+    state_mut.asset_manager = Some(AssetManagerPtr(am));
 }
 
 /// JNI: paperSetQuality - set rendering quality.
@@ -1220,13 +1350,18 @@ fn json_error(message: &str) -> String {
     format!("{{\"error\": \"{}\"}}", message)
 }
 
+/// Helper: create a JSON error response from a String.
+fn json_error_string(message: String) -> String {
+    format!("{{\"error\": \"{}\"}}", message)
+}
+
 /// JNI: paperShapeText - shape text (diagnostic/export).
 ///
 /// Kotlin: `external fun paperShapeText(fontName, text, fontSize, direction, script, language): String`
 ///
 /// Returns JSON with shaped glyph positions, or a JSON error object if
-/// shaping cannot be performed. Font loading from Android assets requires
-/// the `ndk` crate (AAssetManager API) which is not yet a dependency.
+/// shaping cannot be performed. Font is loaded from Android assets via
+/// the stored AAssetManager pointer.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperShapeText(
     env: *mut jni::sys::JNIEnv,
@@ -1238,35 +1373,114 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperShapeText(
     script: jni::sys::jstring,
     language: jni::sys::jstring,
 ) -> jni::sys::jstring {
-    let font_name_str = unsafe { jni_string_to_rust(env, font_name) };
-    let text_str = unsafe { jni_string_to_rust(env, text) };
-    let direction_str = unsafe { jni_string_to_rust(env, direction) };
-    let script_str = unsafe { jni_string_to_rust(env, script) };
-    let language_str = unsafe { jni_string_to_rust(env, language) };
-
-    // All parameters must be present for shaping to proceed.
-    let Some((font_name, _text)) = font_name_str.zip(text_str) else {
-        let err = json_error("missing required parameters");
-        return unsafe { jni_string_from_rust(env, err) };
+    let font_name_str = match unsafe { jni_string_to_rust(env, font_name) } {
+        Some(s) => s,
+        None => {
+            let err = json_error("missing font_name");
+            return unsafe { jni_string_from_rust(env, err) };
+        }
     };
-    let _ = (direction_str, script_str, language_str, font_size);
-    let _ = font_name;
+    let text_str = match unsafe { jni_string_to_rust(env, text) } {
+        Some(s) => s,
+        None => {
+            let err = json_error("missing text");
+            return unsafe { jni_string_from_rust(env, err) };
+        }
+    };
+    let direction_str = match unsafe { jni_string_to_rust(env, direction) } {
+        Some(s) => s,
+        None => "ltr".to_string(),
+    };
+    let script_str = match unsafe { jni_string_to_rust(env, script) } {
+        Some(s) => s,
+        None => "Latn".to_string(),
+    };
+    let language_str = match unsafe { jni_string_to_rust(env, language) } {
+        Some(s) => s,
+        None => "en".to_string(),
+    };
 
-    // Font loading from Android assets requires the `ndk` crate
-    // (AAssetManager API) which is not yet a dependency. The AssetManager
-    // reference is stored via paperSetAssetManager but cannot be used
-    // to load font bytes without AAssetManager functions.
-    let err = json_error("font loading from assets requires ndk crate dependency");
-    unsafe { jni_string_from_rust(env, err) }
+    let dir = direction_from_kotlin(&direction_str);
+    let scr = script_from_kotlin(&script_str);
+
+    // Get the AAssetManager pointer from global render state.
+    let asset_manager = {
+        let state = match lock_state() {
+            Ok(s) => s,
+            Err(_) => {
+                let err = json_error("render state unavailable");
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        };
+        match state.as_ref().and_then(|s| s.asset_manager.as_ref()) {
+            Some(AssetManagerPtr(am)) => *am,
+            None => {
+                let err = json_error("asset manager not set; call paperSetAssetManager first");
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        }
+    };
+
+    // Load font bytes from assets.
+    let font_data = unsafe { load_font_asset(asset_manager, &font_name_str) };
+    let font_data = match font_data {
+        Some(d) => d,
+        None => {
+            let err = json_error_string(format!("font asset not found: {font_name_str}"));
+            return unsafe { jni_string_from_rust(env, err) };
+        }
+    };
+
+    // Shape the text.
+    let result = shape_text(&text_str, &font_data, font_size, dir, scr, &language_str);
+
+    match result {
+        Ok(run) => {
+            // Build JSON response with glyph positions.
+            let mut json = String::from("{\"glyph_count\":");
+            json.push_str(&run.glyph_count.to_string());
+            json.push_str(",\"used_fallback\":");
+            json.push_str(&run.used_fallback.to_string());
+            json.push_str(",\"glyphs\":[");
+            for (i, g) in run.instances.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"glyph_id\":");
+                json.push_str(&g.glyph_id.to_string());
+                json.push_str(",\"cluster_id\":");
+                json.push_str(&g.cluster_id.to_string());
+                json.push_str(",\"x_advance\":");
+                json.push_str(&g.x_advance.to_string());
+                json.push_str(",\"y_advance\":");
+                json.push_str(&g.y_advance.to_string());
+                json.push_str(",\"x_offset\":");
+                json.push_str(&g.x_offset.to_string());
+                json.push_str(",\"y_offset\":");
+                json.push_str(&g.y_offset.to_string());
+                json.push_str(",\"x_pos\":");
+                json.push_str(&g.x_pos.to_string());
+                json.push_str(",\"y_pos\":");
+                json.push_str(&g.y_pos.to_string());
+                json.push('}');
+            }
+            json.push(']');
+            json.push('}');
+            unsafe { jni_string_from_rust(env, json) }
+        }
+        Err(e) => {
+            let err = json_error(&format!("shaping failed: {e}"));
+            unsafe { jni_string_from_rust(env, err) }
+        }
+    }
 }
 
 // JNI: paperTextPrepareAtlas - prepare glyph atlas for text rendering.
 /// Kotlin: `external fun paperTextPrepareAtlas(glyphIds: IntArray, ppem: Float, supersample: Int, fontName: String): String`
 ///
 /// Returns JSON with atlas dimensions and glyph entries, or a JSON error
-/// object if the atlas cannot be baked. Font loading from Android assets
-/// requires the `ndk` crate (AAssetManager API) which is not yet a
-/// dependency.
+/// object if the atlas cannot be baked. Font is loaded from Android assets
+/// via the stored AAssetManager pointer.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextPrepareAtlas(
     env: *mut jni::sys::JNIEnv,
@@ -1276,25 +1490,159 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextPrepareAtlas(
     supersample: jni::sys::jint,
     font_name: jni::sys::jstring,
 ) -> jni::sys::jstring {
-    let _ = (glyph_ids, ppem, supersample);
-    let font_name_str = unsafe { jni_string_to_rust(env, font_name) };
-    let _ = font_name_str;
-    let err = json_error("font loading from assets requires ndk crate dependency");
-    unsafe { jni_string_from_rust(env, err) }
+    let font_name_str = match unsafe { jni_string_to_rust(env, font_name) } {
+        Some(s) => s,
+        None => {
+            let err = json_error("missing font_name");
+            return unsafe { jni_string_from_rust(env, err) };
+        }
+    };
+
+    // Read glyph IDs from the Java int array.
+    let id_array = match read_int_array(env, glyph_ids) {
+        Some(a) => a,
+        None => {
+            let err = json_error("missing or empty glyph_ids");
+            return unsafe { jni_string_from_rust(env, err) };
+        }
+    };
+
+    // Get the AAssetManager pointer from global render state.
+    let asset_manager = {
+        let state = match lock_state() {
+            Ok(s) => s,
+            Err(_) => {
+                let err = json_error("render state unavailable");
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        };
+        match state.as_ref().and_then(|s| s.asset_manager.as_ref()) {
+            Some(AssetManagerPtr(am)) => *am,
+            None => {
+                let err = json_error("asset manager not set; call paperSetAssetManager first");
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        }
+    };
+
+    // Load font bytes from assets.
+    let font_data = unsafe { load_font_asset(asset_manager, &font_name_str) };
+    let font_data = match font_data {
+        Some(d) => d,
+        None => {
+            let err = json_error_string(format!("font asset not found: {font_name_str}"));
+            return unsafe { jni_string_from_rust(env, err) };
+        }
+    };
+
+    // Bake the SDF atlas.
+    let glyph_ids_u32: Vec<u32> = id_array.iter().map(|&x| x as u32).collect();
+    let (atlas_data, atlas_w, atlas_h, entries) =
+        match bake_atlas(&font_data, &glyph_ids_u32, ppem, supersample) {
+            Ok(r) => r,
+            Err(e) => {
+                let err = json_error(&format!("atlas bake failed: {e}"));
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        };
+
+    // Store the atlas data and entries in global state for later upload.
+    {
+        let mut state = match lock_state() {
+            Ok(s) => s,
+            Err(_) => {
+                let err = json_error("render state unavailable");
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        };
+        let state_mut = match state.as_mut() {
+            Some(s) => s,
+            None => {
+                let err = json_error("render state unavailable");
+                return unsafe { jni_string_from_rust(env, err) };
+            }
+        };
+        state_mut.atlas_entries = entries.clone();
+        state_mut.atlas_width = atlas_w;
+        state_mut.atlas_height = atlas_h;
+        state_mut.atlas_data = Some(atlas_data);
+    }
+
+    // Build JSON response with atlas metadata.
+    let mut json = String::from("{\"atlas_width\":");
+    json.push_str(&atlas_w.to_string());
+    json.push_str(",\"atlas_height\":");
+    json.push_str(&atlas_h.to_string());
+    json.push_str(",\"glyph_count\":");
+    json.push_str(&id_array.len().to_string());
+    json.push_str(",\"entries\":[");
+    for (i, g) in entries.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"glyph_id\":");
+        json.push_str(&g.glyph_id.to_string());
+        json.push_str(",\"atlas_x\":");
+        json.push_str(&g.atlas_x.to_string());
+        json.push_str(",\"atlas_y\":");
+        json.push_str(&g.atlas_y.to_string());
+        json.push_str(",\"atlas_w\":");
+        json.push_str(&g.atlas_w.to_string());
+        json.push_str(",\"atlas_h\":");
+        json.push_str(&g.atlas_h.to_string());
+        json.push_str(",\"advance_x\":");
+        json.push_str(&g.advance_x.to_string());
+        json.push_str(",\"bearing_x\":");
+        json.push_str(&g.bearing_x.to_string());
+        json.push_str(",\"x_min\":");
+        json.push_str(&g.x_min.to_string());
+        json.push_str(",\"y_min\":");
+        json.push_str(&g.y_min.to_string());
+        json.push_str(",\"x_max\":");
+        json.push_str(&g.x_max.to_string());
+        json.push_str(",\"y_max\":");
+        json.push_str(&g.y_max.to_string());
+        json.push('}');
+    }
+    json.push(']');
+    json.push('}');
+    unsafe { jni_string_from_rust(env, json) }
 }
 
 /// JNI: paperTextSetAtlas - set the glyph atlas.
 ///
 /// Kotlin: `external fun paperTextSetAtlas(): Unit`
 ///
-/// Not yet implemented: GPU atlas texture upload requires wgpu texture
-/// creation which is not yet wired to the Android surface.
+/// Uploads the baked SDF atlas (from paperTextPrepareAtlas) to a GPU
+/// texture and stores the texture/view/sampler for glyph rendering.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetAtlas(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
-) {
-    // Not yet implemented: atlas texture upload not wired.
+) -> jni::sys::jboolean {
+    let mut state = match lock_state() {
+        Ok(s) => s,
+        Err(_) => return jni::sys::JNI_FALSE,
+    };
+    let state_mut = match state.as_mut() {
+        Some(s) => s,
+        None => return jni::sys::JNI_FALSE,
+    };
+
+    let Some(atlas_data) = state_mut.atlas_data.take() else {
+        // No baked atlas data available; caller must call
+        // paperTextPrepareAtlas first.
+        return jni::sys::JNI_FALSE;
+    };
+
+    let Some(renderer) = state_mut.renderer.as_mut() else {
+        return jni::sys::JNI_FALSE;
+    };
+
+    match renderer.set_atlas_texture(&atlas_data, state_mut.atlas_width, state_mut.atlas_height) {
+        Ok(()) => jni::sys::JNI_TRUE,
+        Err(_) => jni::sys::JNI_FALSE,
+    }
 }
 
 // ---------------------------------------------------------------------------

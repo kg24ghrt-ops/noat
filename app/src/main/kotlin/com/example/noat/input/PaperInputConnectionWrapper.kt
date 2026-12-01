@@ -59,16 +59,22 @@ class PaperInputConnectionWrapper(
 
     override fun setComposingRegion(start: Int, end: Int): Boolean {
         val result = super.setComposingRegion(start, end)
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
+        if (result) {
+            publisher.setComposingRegion(start, end)
+            if (editable != null) {
+                publisher.onTextChanged(editable!!)
+            }
         }
         return result
     }
 
     override fun finishComposingText(): Boolean {
         val result = super.finishComposingText()
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
+        if (result) {
+            publisher.clearComposingRegion()
+            if (editable != null) {
+                publisher.onTextChanged(editable!!)
+            }
         }
         return result
     }
@@ -98,8 +104,11 @@ class PaperInputConnectionWrapper(
     }
 
     override fun beginBatchEdit(): Boolean {
-        publisher.onBeginBatchEdit()
-        return super.beginBatchEdit()
+        val result = super.beginBatchEdit()
+        if (result) {
+            publisher.onBeginBatchEdit()
+        }
+        return result
     }
 
     override fun endBatchEdit(): Boolean {

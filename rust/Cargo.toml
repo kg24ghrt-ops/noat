@@ -19,12 +19,13 @@ harfrust = "0.16.2"
 unicode-segmentation = "1.13.3"
 bytemuck = "1.25.2"
 raw-window-handle = "0.6.2"
-ndk-sys = "0.6.0"
+ndk-sys = "0.4"
 naga = "30.0.2"
 futures = "0.3.31"
 thiserror = "2.0.21"
 log = "0.4.35"
 once_cell = "1.19.0"
+ndk = { version = "0.6", default-features = false }
 
 # Intra-workspace path dependencies (inheritable by member crates)
 noat-core = { path = "crates/noat-core" }
