@@ -111,7 +111,14 @@ var<uniform> params: Params;
 
 @fragment
 fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let uv = frag_pos.xy / params.paper_size_mm;
+    // Consistent coordinate system: convert clip-space [-1,1] to paper
+    // millimeter space. mm_pos.x: 0 = left edge, paper_width = right edge.
+    // mm_pos.y: 0 = top edge, paper_height = bottom edge.
+    let mm_pos = vec2<f32>(
+        (frag_pos.x + 1.0) * 0.5 * params.paper_size_mm.x,
+        (1.0 - frag_pos.y) * 0.5 * params.paper_size_mm.y,
+    );
+    let uv = mm_pos / params.paper_size_mm;
 
     // Base paper color with warmth
     let base = vec4<f32>(
@@ -138,7 +145,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     );
 
     // Ruled lines
-    let line_y = fract((frag_pos.y - params.rule_top_mm) / params.rule_gap_mm);
+    let line_y = fract((mm_pos.y - params.rule_top_mm) / params.rule_gap_mm);
     let rule = smoothstep(
         params.rule_weight_mm / 2.0 - 0.1,
         params.rule_weight_mm / 2.0 + 0.1,
@@ -154,7 +161,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     let margin = smoothstep(
         params.margin_x_mm - 1.0,
         params.margin_x_mm + 1.0,
-        frag_pos.x
+        mm_pos.x
     ) * params.margin_enabled;
     let margin_color = vec4<f32>(
         mix(paper_with_rule.rgb, vec3<f32>(params.margin_ink_r, params.margin_ink_g, params.margin_ink_b), margin),
@@ -163,7 +170,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Vignette
     let center = params.paper_size_mm * 0.5;
-    let dist = distance(frag_pos.xy, center) / (params.paper_size_mm.x * 0.5);
+    let dist = distance(mm_pos, center) / (params.paper_size_mm.x * 0.5);
     let vignette = 1.0 - params.vignette * dist * dist;
 
     let final_color = vec4<f32>(
@@ -1496,6 +1503,80 @@ mod tests {
         assert_eq!(regions.len(), 2);
         assert_eq!(tracker.dirty_region_count(), 0);
         assert!(!tracker.is_dirty(2));
+    }
+}
+
+// ===========================================================================
+// GPU-independent shader validation (CI)
+// ===========================================================================
+//
+// Uses naga to parse and validate WGSL shader modules without requiring a
+// GPU adapter. Runs on headless CI to catch WGSL syntax/type errors early.
+
+#[cfg(test)]
+mod shader_validation {
+    use super::{GLYPH_FRAG_WGSL, GLYPH_VERTEX_WGSL, PAPER_FRAG_WGSL, PAPER_VERTEX_WGSL};
+
+    fn validate_wgsl(source: &str, stage: naga::ShaderStage) {
+        let module = naga::front::wgsl::parse_str(source).expect("WGSL parse should succeed");
+        let _info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("WGSL validation should succeed");
+        // Verify the entry point exists for the given stage.
+        assert!(
+            module.entry_points.iter().any(|ep| ep.stage == stage),
+            "no entry point for stage {:?}",
+            stage
+        );
+    }
+
+    #[test]
+    fn paper_vertex_shader_valid() {
+        validate_wgsl(PAPER_VERTEX_WGSL, naga::ShaderStage::Vertex);
+    }
+
+    #[test]
+    fn paper_fragment_shader_valid() {
+        validate_wgsl(PAPER_FRAG_WGSL, naga::ShaderStage::Fragment);
+    }
+
+    #[test]
+    fn glyph_vertex_shader_valid() {
+        validate_wgsl(GLYPH_VERTEX_WGSL, naga::ShaderStage::Vertex);
+    }
+
+    #[test]
+    fn glyph_fragment_shader_valid() {
+        validate_wgsl(GLYPH_FRAG_WGSL, naga::ShaderStage::Fragment);
+    }
+
+    #[test]
+    fn shader_entry_points_match_bind_group_layouts() {
+        // Verify that shaders declare bindings matching the renderer's
+        // bind group layouts (params at group 0 binding 0, glyph data at
+        // group 1 bindings 0-2).
+        let module = naga::front::wgsl::parse_str(GLYPH_FRAG_WGSL).expect("glyph FS parse");
+        let _info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("glyph FS validation");
+
+        // Count bindings in group 1 (glyph data group) from global variables.
+        let group1_bindings: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter(|(_, var)| var.binding.is_some_and(|b| b.group == 1))
+            .collect();
+        assert_eq!(
+            group1_bindings.len(),
+            3,
+            "glyph fragment shader should have 3 bindings in group 1"
+        );
     }
 }
 

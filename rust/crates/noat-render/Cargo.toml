@@ -18,3 +18,4 @@ gpu_hardware = []
 
 [dev-dependencies]
 tokio = { workspace = true }
+naga = { workspace = true }
