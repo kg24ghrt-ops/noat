@@ -562,6 +562,7 @@ dependencies = [
  "ndk-sys",
  "noat-core",
  "noat-render",
+ "once_cell",
  "raw-window-handle",
  "thiserror",
  "wgpu",

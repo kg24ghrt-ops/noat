@@ -24,6 +24,7 @@ naga = "30.0.2"
 futures = "0.3.31"
 thiserror = "2.0.21"
 log = "0.4.35"
+once_cell = "1.19.0"
 
 # Intra-workspace path dependencies (inheritable by member crates)
 noat-core = { path = "crates/noat-core" }

@@ -26,6 +26,8 @@ pub enum RuntimeError {
     TaskCancelled,
     #[error("timeout waiting for worker response")]
     Timeout,
+    #[error("operation not implemented: {0}")]
+    NotImplemented(String),
 }
 
 /// A message that can be sent to a background worker.
@@ -83,13 +85,12 @@ impl Runtime {
             while let Some(msg) = rx.recv().await {
                 match msg {
                     WorkerMessage::Shutdown => break,
-                    WorkerMessage::ShapeText { text, reply } => {
-                        let _ = text;
-                        let _ = reply.send(Ok(Vec::new()));
+                    WorkerMessage::ShapeText { text: _, reply } => {
+                        let _ =
+                            reply.send(Err(RuntimeError::NotImplemented("shape_text".to_string())));
                     }
-                    WorkerMessage::Layout { lines, reply } => {
-                        let _ = lines;
-                        let _ = reply.send(Ok(Vec::new()));
+                    WorkerMessage::Layout { lines: _, reply } => {
+                        let _ = reply.send(Err(RuntimeError::NotImplemented("layout".to_string())));
                     }
                 }
             }
@@ -254,8 +255,11 @@ mod tests {
 
         let rx = rt.submit_shape(&id, "test text".to_string()).unwrap();
         let result = rt.rt.block_on(rx).unwrap();
-        assert!(result.is_ok());
-        assert!(result.unwrap().is_empty());
+        assert!(result.is_err());
+        assert!(matches!(
+            result.unwrap_err(),
+            RuntimeError::NotImplemented(op) if op == "shape_text"
+        ));
     }
 
     #[test]

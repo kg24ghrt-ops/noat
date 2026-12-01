@@ -118,7 +118,7 @@ class PaperLib {
 
     companion object {
         init {
-            System.loadLibrary("paper-engine")
+            System.loadLibrary("noat_android")
         }
     }
 }

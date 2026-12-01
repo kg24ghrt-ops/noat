@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [lib]
+name = "noat_android"
 crate-type = ["cdylib"]
 
 [dependencies]
@@ -14,6 +15,7 @@ noat-core = { workspace = true }
 noat-render = { workspace = true }
 wgpu = { workspace = true }
 futures = { workspace = true }
+once_cell = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 raw-window-handle = { workspace = true }
