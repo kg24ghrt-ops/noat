@@ -5,6 +5,7 @@ members = [
     "crates/noat-unicode",
     "crates/noat-shaping",
     "crates/noat-layout",
+    "crates/noat-font",
     "crates/noat-render",
     "crates/noat-android",
     "crates/noat-runtime",

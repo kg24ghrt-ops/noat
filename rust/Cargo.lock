@@ -578,6 +578,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "noat-font"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "thiserror",
+]
+
+[[package]]
 name = "noat-layout"
 version = "0.1.0"
 dependencies = [
