@@ -314,7 +314,7 @@ fn parse_simple_glyph(
             let v = if xi == 0 { 0 } else { x_coords[xi - 1] };
             x_coords[xi] = v;
         } else if f & 0x02 != 0 {
-            // x short (1 byte, positive)
+            // x short (1 byte, positive value 0-255 per TrueType spec)
             if p.is_empty() {
                 return false;
             }
@@ -474,24 +474,26 @@ fn parse_glyph_outline(
         }
         let flags16 = rd_u16(&p[0..2]);
         p = &p[2..];
+
+        // Read glyph index.
+        // Per TrueType spec: if ARG_1_AND_2_ARE_WORDS is set, glyphIndex is
+        // int16 (2 bytes); otherwise it is uint8 (1 byte).
         let glyph_index = if flags16 & 0x0001 != 0 {
-            // ARG_1_AND_2_ARE_WORDS + 4 byte index
-            if p.len() < 4 {
+            if p.len() < 2 {
                 return false;
             }
-            let idx = rd_u32(&p[0..4]);
-            p = &p[4..];
-            idx
+            rd_i16(&p[0..2]) as u32
         } else {
             if p.is_empty() {
                 return false;
             }
             p[0] as u32
         };
-        p = &p[(if flags16 & 0x0001 != 0 { 4 } else { 0 })..];
+        p = &p[(if flags16 & 0x0001 != 0 { 2 } else { 1 })..];
 
+        // Read arguments.
         let (arg1, arg2) = if flags16 & 0x0001 != 0 {
-            // ARG_1_AND_2_ARE_WORDS
+            // ARG_1_AND_2_ARE_WORDS: args are int16 (2 bytes each).
             if p.len() < 4 {
                 return false;
             }

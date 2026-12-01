@@ -13,6 +13,8 @@ jni = { workspace = true }
 thiserror = { workspace = true }
 noat-core = { workspace = true }
 noat-render = { workspace = true }
+noat-font = { workspace = true }
+noat-unicode = { workspace = true }
 wgpu = { workspace = true }
 futures = { workspace = true }
 once_cell = { workspace = true }

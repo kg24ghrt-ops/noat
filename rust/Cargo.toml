@@ -31,6 +31,7 @@ noat-core = { path = "crates/noat-core" }
 noat-unicode = { path = "crates/noat-unicode" }
 noat-shaping = { path = "crates/noat-shaping" }
 noat-layout = { path = "crates/noat-layout" }
+noat-font = { path = "crates/noat-font" }
 noat-render = { path = "crates/noat-render" }
 noat-android = { path = "crates/noat-android" }
 noat-runtime = { path = "crates/noat-runtime" }

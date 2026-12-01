@@ -1280,6 +1280,12 @@ impl RenderResources {
         self.instance_count = instances.len() as u32;
         self.resources_dirty = false;
     }
+
+    /// Clear all glyph instances. Sets the draw count to zero.
+    pub fn clear_instances(&mut self) {
+        self.instance_count = 0;
+        self.resources_dirty = false;
+    }
 }
 
 impl Drop for RenderResources {
@@ -1409,6 +1415,27 @@ impl Renderer {
 
     pub fn params(&self) -> &ParamsUniform {
         &self.params
+    }
+
+    /// Upload raw glyph instances to the GPU instance buffer.
+    ///
+    /// This is the low-level entry point used by the Android JNI boundary.
+    /// Instances are written to the instance buffer and the draw count is
+    /// updated accordingly.
+    pub fn upload_text_instances(&mut self, instances: &[SdfGlyphInstance]) {
+        if let Some(ref mut resources) = self.resources {
+            resources.update_glyph_bind_group(instances);
+        }
+    }
+
+    /// Clear all glyph instances from the GPU buffer.
+    ///
+    /// After calling this, no glyph instances will be drawn until new
+    /// instances are uploaded.
+    pub fn clear_instances(&mut self) {
+        if let Some(ref mut resources) = self.resources {
+            resources.clear_instances();
+        }
     }
 
     /// Estimate the uniform buffer size in bytes for the params block.

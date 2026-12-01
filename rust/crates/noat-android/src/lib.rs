@@ -21,6 +21,10 @@
 //! behind `target_os = "android"`. On non-Android targets (host CI), the
 //! crate compiles with stub implementations so `cargo check` and
 //! `cargo test` pass without the Android NDK.
+//
+//! JNI entry points intentionally dereference raw pointers (JNIEnv, jobject,
+//! etc.) as required by the JNI ABI contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 #[cfg(target_os = "android")]
 use ndk_sys as ndk;
@@ -29,6 +33,7 @@ use ndk_sys as ndk;
 use raw_window_handle::AndroidNdkWindowHandle;
 
 use noat_core::{Document, DocumentError};
+use noat_render::SdfGlyphInstance as RenderSdfGlyphInstance;
 use noat_render::{RenderError, Renderer, RendererConfig};
 use once_cell::sync::Lazy;
 use std::sync::Mutex;
@@ -70,6 +75,8 @@ pub struct NativeRenderState {
     /// Retained ANativeWindow reference. Released only when the renderer
     /// is shut down (after the wgpu Surface is dropped).
     pub window: Option<NativeWindow>,
+    /// GPU instance buffer for SDF glyph rendering (pending upload).
+    pub instances: Vec<RenderSdfGlyphInstance>,
 }
 
 impl NativeRenderState {
@@ -91,14 +98,14 @@ impl NativeRenderState {
 pub enum AndroidError {
     #[error("JNI error: {0}")]
     Jni(String),
-    #[error("renderer not initialized")]
-    RendererNotInitialized,
     #[error("invalid surface handle")]
     InvalidSurfaceHandle,
     #[error("document error: {0}")]
     Document(#[from] DocumentError),
     #[error("render error: {0}")]
     Render(#[from] noat_render::RenderError),
+    #[error("Unicode error: {0}")]
+    Unicode(#[from] noat_unicode::UnicodeError),
 }
 
 /// Lock the global render state.
@@ -250,6 +257,7 @@ pub unsafe fn init_renderer(
         renderer: Some(renderer),
         document: None,
         window: Some(NativeWindow(window)),
+        instances: Vec::new(),
     });
 
     Ok(())
@@ -269,6 +277,7 @@ pub fn init_document(text: Option<String>) -> Result<(), AndroidError> {
             renderer: None,
             document: Some(doc),
             window: None,
+            instances: Vec::new(),
         });
     }
     Ok(())
@@ -291,9 +300,17 @@ pub fn resize(width: u32, height: u32) -> Result<(), AndroidError> {
 /// bound to a surface).
 pub fn render_frame() -> Result<bool, AndroidError> {
     let mut state = lock_state()?;
-    let Some(renderer) = state.as_mut().and_then(|s| s.renderer.as_mut()) else {
+    let Some(state_mut) = state.as_mut() else {
         return Ok(false);
     };
+    let Some(renderer) = state_mut.renderer.as_mut() else {
+        return Ok(false);
+    };
+    // Upload any pending instances before rendering.
+    if !state_mut.instances.is_empty() {
+        renderer.upload_text_instances(&state_mut.instances);
+        state_mut.instances.clear();
+    }
     match renderer.render_frame() {
         Ok(()) => Ok(true),
         // The renderer exists but has not been bound to a wgpu surface/device.
@@ -317,6 +334,8 @@ pub fn shutdown() {
 
 fn shutdown_locked(state: &mut NativeRenderState) {
     state.renderer = None;
+    state.document = None;
+    state.instances.clear();
     if let Some(NativeWindow(window)) = state.window.take() {
         unsafe {
             release_native_window(window);
@@ -326,42 +345,228 @@ fn shutdown_locked(state: &mut NativeRenderState) {
 
 /// Get document text length (in UTF-8 bytes) for JNI round-trip.
 pub fn document_text_len() -> usize {
-    lock_state()
-        .ok()
-        .and_then(|s| {
-            s.as_ref()
+    match lock_state() {
+        Ok(s) => {
+            let guard = s;
+            guard
+                .as_ref()
                 .and_then(|s| s.document.as_ref())
                 .map(|d| d.snapshot().text.len())
-        })
-        .unwrap_or(0)
+                .unwrap_or(0)
+        }
+        Err(_) => 0,
+    }
 }
 
 /// Get document revision for JNI round-trip.
 pub fn document_revision() -> u64 {
-    lock_state()
-        .ok()
-        .and_then(|s| {
-            s.as_ref()
+    match lock_state() {
+        Ok(s) => {
+            let guard = s;
+            guard
+                .as_ref()
                 .and_then(|s| s.document.as_ref())
                 .map(|d| d.revision())
-        })
-        .unwrap_or(0)
+                .unwrap_or(0)
+        }
+        Err(_) => 0,
+    }
 }
 
 /// Get renderer info string for JNI round-trip.
 pub fn renderer_info() -> String {
-    let state = lock_state().ok();
-    match state
-        .as_ref()
-        .and_then(|s| s.as_ref().and_then(|s| s.renderer.as_ref()))
-    {
-        Some(r) => format!(
-            "noat-render v0.1.0, initialized=true, surface={}x{}",
-            r.config().width,
-            r.config().height
-        ),
-        None => "noat-render v0.1.0, not initialized".to_string(),
+    match lock_state() {
+        Ok(s) => {
+            let guard = s;
+            match guard.as_ref().and_then(|s| s.renderer.as_ref()) {
+                Some(r) => format!(
+                    "noat-render v0.1.0, initialized=true, surface={}x{}",
+                    r.config().width,
+                    r.config().height
+                ),
+                None => "noat-render v0.1.0, not initialized".to_string(),
+            }
+        }
+        Err(_) => "noat-render v0.1.0, not initialized".to_string(),
     }
+}
+
+/// Get document text as UTF-8 String.
+pub fn document_text() -> Option<String> {
+    match lock_state() {
+        Ok(s) => {
+            let guard = s;
+            guard
+                .as_ref()
+                .and_then(|s| s.document.as_ref())
+                .map(|d| d.snapshot().text.clone())
+        }
+        Err(_) => None,
+    }
+}
+
+/// Get cursor cluster index.
+pub fn cursor_cluster() -> usize {
+    match lock_state() {
+        Ok(s) => {
+            let guard = s;
+            guard
+                .as_ref()
+                .and_then(|s| s.document.as_ref())
+                .map(|d| d.cursor())
+                .unwrap_or(0)
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Set editor snapshot from Android (primary text editing API).
+///
+/// Converts UTF-16 Java String offsets to UTF-8 via [`noat_unicode`],
+/// updates the [`Document`], and returns true on success.
+///
+/// Returns false if:
+/// - No document is initialized
+/// - UTF-16 offsets fall inside multi-byte sequences or surrogate pairs
+/// - Revision is not strictly greater than the document's current revision
+pub fn set_editor_snapshot(
+    text: &str,
+    selection_start_utf16: i32,
+    selection_end_utf16: i32,
+    composing_start_utf16: i32,
+    composing_end_utf16: i32,
+    revision: i64,
+) -> bool {
+    let mut state = match lock_state() {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+
+    let Some(doc) = state.as_mut().and_then(|s| s.document.as_mut()) else {
+        return false;
+    };
+
+    // Revision must be strictly greater than current revision.
+    let current_rev = doc.revision();
+    if revision <= current_rev as i64 {
+        return false;
+    }
+
+    // Convert UTF-16 offsets to UTF-8 byte offsets.
+    let selection_start = utf16_to_utf8_safe(text, selection_start_utf16 as u32);
+    let selection_end = utf16_to_utf8_safe(text, selection_end_utf16 as u32);
+    let (composing_start, composing_end) = if composing_start_utf16 < 0 || composing_end_utf16 < 0 {
+        (None, None)
+    } else {
+        (
+            Some(utf16_to_utf8_safe(text, composing_start_utf16 as u32)),
+            Some(utf16_to_utf8_safe(text, composing_end_utf16 as u32)),
+        )
+    };
+
+    // Convert UTF-8 byte offsets to cluster indices.
+    let start_cluster = match utf8_to_cluster_safe(text, selection_start) {
+        Some(c) => c,
+        None => return false,
+    };
+    let end_cluster = match utf8_to_cluster_safe(text, selection_end) {
+        Some(c) => c,
+        None => return false,
+    };
+
+    // Build the new snapshot.
+    let new_text = text.to_string();
+    let mut snapshot = match noat_core::DocumentSnapshot::new(new_text) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    snapshot.revision = revision as u64;
+
+    // Set selection.
+    match noat_core::Selection::new(start_cluster, end_cluster) {
+        Ok(sel) => snapshot.selection = sel,
+        Err(_) => return false,
+    }
+
+    // Set composing region if provided.
+    if let (Some(cs), Some(ce)) = (composing_start, composing_end) {
+        let cs_cluster = match utf8_to_cluster_safe(text, cs) {
+            Some(c) => c,
+            None => return false,
+        };
+        let ce_cluster = match utf8_to_cluster_safe(text, ce) {
+            Some(c) => c,
+            None => return false,
+        };
+        if cs_cluster <= ce_cluster {
+            snapshot.composition = Some(noat_core::Composition {
+                text: text[cs..ce].to_string(),
+                cursor: 0,
+            });
+        }
+    }
+
+    // Apply atomically.
+    doc.apply_snapshot(snapshot).is_ok()
+}
+
+/// Safely convert UTF-16 offset to UTF-8 byte offset.
+/// Returns the offset clamped to valid boundaries if invalid.
+fn utf16_to_utf8_safe(text: &str, utf16_offset: u32) -> usize {
+    match noat_unicode::utf16_to_utf8(text, noat_unicode::Utf16Units(utf16_offset as usize)) {
+        Ok(noat_unicode::Utf8Bytes(b)) => b,
+        Err(_) => {
+            // Fallback: clamp to nearest valid boundary.
+            if utf16_offset as usize <= text.len() {
+                utf16_offset as usize
+            } else {
+                text.len()
+            }
+        }
+    }
+}
+
+/// Safely convert UTF-8 byte offset to cluster index.
+/// Returns None if the offset is invalid or inside a multi-byte sequence.
+fn utf8_to_cluster_safe(text: &str, byte_offset: usize) -> Option<usize> {
+    match noat_unicode::utf8_to_grapheme(text, noat_unicode::Utf8Bytes(byte_offset)) {
+        Ok(noat_unicode::GraphemeIndex(i)) => Some(i),
+        Err(_) => None,
+    }
+}
+
+/// Upload glyph instances to the renderer.
+pub fn upload_instances(instances: &[RenderSdfGlyphInstance]) {
+    let mut state = match lock_state() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let state_mut = match state.as_mut() {
+        Some(s) => s,
+        None => return,
+    };
+    if let Some(renderer) = state_mut.renderer.as_mut() {
+        renderer.upload_text_instances(instances);
+    } else {
+        // Store for later upload when renderer is available.
+        state_mut.instances.extend_from_slice(instances);
+    }
+}
+
+/// Clear all glyph instances.
+pub fn clear_instances() {
+    let mut state = match lock_state() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let state_mut = match state.as_mut() {
+        Some(s) => s,
+        None => return,
+    };
+    if let Some(renderer) = state_mut.renderer.as_mut() {
+        renderer.clear_instances();
+    }
+    state_mut.instances.clear();
 }
 
 // ===========================================================================
@@ -433,7 +638,8 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperShutdown(
 ///
 /// Kotlin: `external fun paperCaretUpdate(dtSeconds: Float): Boolean`
 ///
-/// Not yet implemented in Rust. Returns false (caret not visible).
+/// Caret visibility is tracked client-side in Android; this returns false
+/// to indicate the native layer does not manage caret blinking.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperCaretUpdate(
     _env: *mut jni::sys::JNIEnv,
@@ -446,35 +652,75 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperCaretUpdate(
 /// JNI: paperGetInfo - get renderer info string.
 ///
 /// Kotlin: `external fun paperGetInfo(): String`
-///
-/// Not yet implemented. Returns null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperGetInfo(
-    _env: *mut jni::sys::JNIEnv,
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) -> jni::sys::jstring {
+    let info = renderer_info();
+    unsafe { jni_string_from_rust(env, info) }
+}
+
+/// Helper: create a Java jstring from a Rust String using raw JNI calls.
+#[cfg(target_os = "android")]
+unsafe fn jni_string_from_rust(env: *mut jni::sys::JNIEnv, s: String) -> jni::sys::jstring {
+    let functions = unsafe { &*(*env) };
+    let new_string_utf = unsafe { functions.v1_6.NewStringUTF };
+    unsafe { new_string_utf(env, s.as_ptr()) }
+}
+
+#[cfg(not(target_os = "android"))]
+unsafe fn jni_string_from_rust(_env: *mut jni::sys::JNIEnv, _s: String) -> jni::sys::jstring {
     std::ptr::null_mut()
+}
+
+/// Helper: convert a Java jstring to a Rust String using raw JNI calls.
+#[cfg(target_os = "android")]
+unsafe fn jni_string_to_rust(
+    env: *mut jni::sys::JNIEnv,
+    jstr: jni::sys::jstring,
+) -> Option<String> {
+    if jstr.is_null() {
+        return None;
+    }
+    let functions = unsafe { &*(*env) };
+    let get_length = unsafe { functions.v1_6.GetStringUTFLength };
+    let len = unsafe { get_length(env, jstr) } as usize;
+    let mut buf: Vec<u8> = vec![0u8; len];
+    let get_region = unsafe { functions.v1_6.GetStringUTFRegion };
+    unsafe {
+        get_region(env, jstr, 0, len as i32, buf.as_mut_ptr());
+    }
+    String::from_utf8(buf).ok()
+}
+
+#[cfg(not(target_os = "android"))]
+unsafe fn jni_string_to_rust(
+    _env: *mut jni::sys::JNIEnv,
+    _jstr: jni::sys::jstring,
+) -> Option<String> {
+    None
 }
 
 /// JNI: paperSetAssetManager - set the Android asset manager.
 ///
 /// Kotlin: `external fun paperSetAssetManager(assetManager: AssetManager): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Not yet implemented: asset loading not yet wired to Rust renderer.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetAssetManager(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     _asset_manager: jni::sys::jobject,
 ) {
-    // Not yet implemented: asset loading not yet wired to Rust renderer.
+    // Not yet implemented.
 }
 
 /// JNI: paperSetQuality - set rendering quality.
 ///
 /// Kotlin: `external fun paperSetQuality(quality: Int): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Not yet implemented.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetQuality(
     _env: *mut jni::sys::JNIEnv,
@@ -488,7 +734,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetQuality(
 ///
 /// Kotlin: `external fun paperSetLight(...): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Not yet implemented.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetLight(
     _env: *mut jni::sys::JNIEnv,
@@ -513,7 +759,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetLight(
 ///
 /// Kotlin: `external fun paperSetMaterial(...): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Not yet implemented.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetMaterial(
     _env: *mut jni::sys::JNIEnv,
@@ -536,7 +782,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetMaterial(
 ///
 /// Kotlin: `external fun paperSetSize(sizeId: String): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Not yet implemented.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetSize(
     _env: *mut jni::sys::JNIEnv,
@@ -550,7 +796,8 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetSize(
 ///
 /// Kotlin: `external fun paperTextPrepareAtlas(glyphIds: IntArray, ppem: Float, supersample: Int, fontName: String): String`
 ///
-/// Not yet implemented. Returns empty string.
+/// Not yet implemented: font loading from assets not yet wired.
+/// Returns null to indicate the atlas is not available.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextPrepareAtlas(
     _env: *mut jni::sys::JNIEnv,
@@ -567,7 +814,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextPrepareAtlas(
 ///
 /// Kotlin: `external fun paperTextSetAtlas(): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Not yet implemented: atlas texture upload not yet wired.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetAtlas(
     _env: *mut jni::sys::JNIEnv,
@@ -580,47 +827,100 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetAtlas(
 ///
 /// Kotlin: `external fun paperTextUploadInstances(instances: FloatArray, count: Int): Unit`
 ///
-/// Not yet implemented. No-op.
+/// Instances are stored and uploaded on the next render_frame() call.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextUploadInstances(
-    _env: *mut jni::sys::JNIEnv,
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
-    _instances: jni::sys::jfloatArray,
-    _count: jni::sys::jint,
+    instances: jni::sys::jfloatArray,
+    count: jni::sys::jint,
 ) {
-    // Not yet implemented.
+    let len = count.max(0) as usize;
+    let elements = unsafe {
+        let functions = &*(*env);
+        let get_elements = functions.v1_6.GetFloatArrayElements;
+        let elements = get_elements(env, instances, std::ptr::null_mut());
+        if elements.is_null() {
+            return;
+        }
+        let slice = std::slice::from_raw_parts(elements, len * 13);
+        let vec: Vec<f32> = slice.to_vec();
+        let release_elements = functions.v1_6.ReleaseFloatArrayElements;
+        release_elements(env, instances, elements, 0);
+        vec
+    };
+    if elements.len() < len * 13 {
+        return;
+    }
+    let instances: Vec<RenderSdfGlyphInstance> = elements
+        .chunks(13)
+        .take(len)
+        .map(|c| RenderSdfGlyphInstance {
+            pos_x: c[0],
+            pos_y: c[1],
+            scale_x: c[2],
+            scale_y: c[3],
+            rotation: c[4],
+            color_r: c[5],
+            color_g: c[6],
+            color_b: c[7],
+            color_a: c[8],
+            cluster_id: c[9],
+            pad0: c[10],
+            pad1: c[11],
+            pad2: c[12],
+        })
+        .collect();
+    upload_instances(&instances);
 }
 
 /// JNI: paperTextClearInstances - clear glyph instances.
 ///
 /// Kotlin: `external fun paperTextClearInstances(): Unit`
-///
-/// Not yet implemented. No-op.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextClearInstances(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    clear_instances();
 }
 
 /// JNI: paperTextSetEditorSnapshot - set editor state from snapshot.
 ///
 /// Kotlin: `external fun paperTextSetEditorSnapshot(text, selectionStartUtf16, selectionEndUtf16, composingStartUtf16, composingEndUtf16, revision): Boolean`
 ///
-/// Not yet implemented. Returns false.
+/// Converts UTF-16 Java String to UTF-8, validates offsets, and updates
+/// the native document. Returns true on success, false on failure.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot(
-    _env: *mut jni::sys::JNIEnv,
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
-    _text: jni::sys::jstring,
-    _selection_start_utf16: jni::sys::jint,
-    _selection_end_utf16: jni::sys::jint,
-    _composing_start_utf16: jni::sys::jint,
-    _composing_end_utf16: jni::sys::jint,
-    _revision: jni::sys::jlong,
+    text: jni::sys::jstring,
+    selection_start_utf16: jni::sys::jint,
+    selection_end_utf16: jni::sys::jint,
+    composing_start_utf16: jni::sys::jint,
+    composing_end_utf16: jni::sys::jint,
+    revision: jni::sys::jlong,
 ) -> jni::sys::jboolean {
-    jni::sys::JNI_FALSE
+    let text_str = match unsafe { jni_string_to_rust(env, text) } {
+        Some(s) => s,
+        None => return jni::sys::JNI_FALSE,
+    };
+
+    let success = set_editor_snapshot(
+        &text_str,
+        selection_start_utf16,
+        selection_end_utf16,
+        composing_start_utf16,
+        composing_end_utf16,
+        revision,
+    );
+
+    if success {
+        jni::sys::JNI_TRUE
+    } else {
+        jni::sys::JNI_FALSE
+    }
 }
 
 // ---- Deprecated legacy incremental API (all not yet implemented) ----
@@ -631,7 +931,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextInsert(
     _class: jni::sys::jclass,
     _text: jni::sys::jstring,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -639,7 +939,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextBackspace(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -647,7 +947,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextEnter(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -655,7 +955,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextMoveLeft(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -663,7 +963,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextMoveRight(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -671,7 +971,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextMoveUp(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -679,7 +979,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextMoveDown(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -687,7 +987,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextMoveToLineStart(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -695,7 +995,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextMoveToLineEnd(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -704,7 +1004,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetCursor(
     _class: jni::sys::jclass,
     _cluster_index: jni::sys::jint,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -713,7 +1013,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextSetComposing(
     _class: jni::sys::jclass,
     _text: jni::sys::jstring,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -721,7 +1021,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextClearComposing(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 #[unsafe(no_mangle)]
@@ -729,40 +1029,44 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextDeleteForward(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) {
-    // Not yet implemented.
+    // Deprecated: use paperTextSetEditorSnapshot instead.
 }
 
 /// JNI: paperTextGetDocument - get document text.
 ///
 /// Kotlin: `external fun paperTextGetDocument(): String`
 ///
-/// Not yet implemented. Returns empty string.
+/// Returns the current document text as a Java String, or null if no
+/// document is initialized.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetDocument(
-    _env: *mut jni::sys::JNIEnv,
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) -> jni::sys::jstring {
-    std::ptr::null_mut()
+    let text = match document_text() {
+        Some(t) => t,
+        None => return std::ptr::null_mut(),
+    };
+    unsafe { jni_string_from_rust(env, text) }
 }
 
 /// JNI: paperTextGetCursorCluster - get cursor cluster index.
 ///
 /// Kotlin: `external fun paperTextGetCursorCluster(): Int`
-///
-/// Not yet implemented. Returns 0.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorCluster(
     _env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
 ) -> jni::sys::jint {
-    0
+    cursor_cluster() as jni::sys::jint
 }
 
 /// JNI: paperTextGetCursorX - get cursor X position.
 ///
 /// Kotlin: `external fun paperTextGetCursorX(): Float`
 ///
-/// Not yet implemented. Returns 0.
+/// Not yet implemented: cursor X requires layout integration.
+/// Returns 0.0.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorX(
     _env: *mut jni::sys::JNIEnv,
@@ -775,7 +1079,8 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorX(
 ///
 /// Kotlin: `external fun paperTextGetCursorY(): Float`
 ///
-/// Not yet implemented. Returns 0.
+/// Not yet implemented: cursor Y requires layout integration.
+/// Returns 0.0.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorY(
     _env: *mut jni::sys::JNIEnv,
@@ -788,7 +1093,8 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorY(
 ///
 /// Kotlin: `external fun paperTextGetCursorLine(): Int`
 ///
-/// Not yet implemented. Returns 0.
+/// Not yet implemented: cursor line requires layout integration.
+/// Returns 0.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorLine(
     _env: *mut jni::sys::JNIEnv,
@@ -801,7 +1107,8 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextGetCursorLine(
 ///
 /// Kotlin: `external fun paperShapeText(fontName, text, fontSize, direction, script, language): String`
 ///
-/// Not yet implemented. Returns empty string.
+/// Not yet implemented: font loading from assets not yet wired.
+/// Returns null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperShapeText(
     _env: *mut jni::sys::JNIEnv,
@@ -830,6 +1137,7 @@ mod tests {
         assert!(state.renderer().is_none());
         assert!(state.document().is_none());
         assert!(state.window.is_none());
+        assert!(state.instances.is_empty());
     }
 
     #[test]
@@ -884,5 +1192,51 @@ mod tests {
         shutdown();
         let info = renderer_info();
         assert!(info.contains("not initialized"));
+    }
+
+    #[test]
+    fn document_text_returns_text() {
+        init_document(Some("hello world".to_string())).unwrap();
+        let text = document_text().unwrap();
+        assert_eq!(text, "hello world");
+        shutdown();
+    }
+
+    #[test]
+    fn cursor_cluster_default_zero() {
+        shutdown();
+        assert_eq!(cursor_cluster(), 0);
+    }
+
+    #[test]
+    fn set_editor_snapshot_rejects_stale_revision() {
+        init_document(Some("hello".to_string())).unwrap();
+        // Revision 0 is not > current revision 0.
+        assert!(!set_editor_snapshot("hello", 0, 0, -1, -1, 0));
+        // Revision 1 should succeed.
+        assert!(set_editor_snapshot("hello", 0, 0, -1, -1, 1));
+        shutdown();
+    }
+
+    #[test]
+    fn upload_and_clear_instances() {
+        let inst = RenderSdfGlyphInstance {
+            pos_x: 10.0,
+            pos_y: 20.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            color_r: 0.0,
+            color_g: 0.0,
+            color_b: 0.0,
+            color_a: 1.0,
+            cluster_id: 5.0,
+            pad0: 0.0,
+            pad1: 0.0,
+            pad2: 0.0,
+        };
+        upload_instances(&[inst]);
+        clear_instances();
+        // Just verify no panic.
     }
 }

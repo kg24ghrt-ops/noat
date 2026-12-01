@@ -165,6 +165,20 @@ impl Document {
         self.snapshot.text.is_empty() && self.snapshot.composition.is_none()
     }
 
+    /// Atomically replace the entire document snapshot.
+    ///
+    /// Used by the Android JNI boundary to apply editor snapshots from
+    /// the Kotlin side. The new revision must be strictly greater than
+    /// the current revision; otherwise the update is rejected to prevent
+    /// out-of-order or stale updates from diverging the native state.
+    pub fn apply_snapshot(&mut self, snapshot: DocumentSnapshot) -> Result<(), DocumentError> {
+        if snapshot.revision <= self.snapshot.revision {
+            return Err(DocumentError::ReadOnly);
+        }
+        self.snapshot = snapshot;
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Selection
     // -----------------------------------------------------------------------
