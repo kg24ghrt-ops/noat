@@ -11,10 +11,12 @@ log = { workspace = true }
 thiserror = { workspace = true }
 noat-core = { workspace = true }
 noat-layout = { workspace = true }
+noat-shaping = { workspace = true }
 
 [features]
 default = []
 gpu_hardware = []
+identity-backend = ["noat-shaping/identity-backend"]
 
 [dev-dependencies]
 tokio = { workspace = true }
