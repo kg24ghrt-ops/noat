@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/noat-core",
+    "crates/noat-unicode",
+    "crates/noat-shaping",
+    "crates/noat-layout",
+    "crates/noat-font",
+    "crates/noat-render",
+    "crates/noat-android",
+    "crates/noat-runtime",
+]
+
+[workspace.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
+jni = "0.22.4"
+harfrust = "0.16.2"
+unicode-segmentation = "1.13.3"
+bytemuck = "1.25.2"
+raw-window-handle = "0.6.2"
+ndk-sys = "0.4"
+naga = "30.0.2"
+futures = "0.3.31"
+thiserror = "2.0.21"
+log = "0.4.35"
+once_cell = "1.19.0"
+
+# Intra-workspace path dependencies (inheritable by member crates)
+noat-core = { path = "crates/noat-core" }
+noat-unicode = { path = "crates/noat-unicode" }
+noat-shaping = { path = "crates/noat-shaping" }
+noat-layout = { path = "crates/noat-layout" }
+noat-font = { path = "crates/noat-font" }
+noat-render = { path = "crates/noat-render" }
+noat-android = { path = "crates/noat-android" }
+noat-runtime = { path = "crates/noat-runtime" }
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = false
+codegen-units = 1

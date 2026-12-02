@@ -1,0 +1,13 @@
+[package]
+name = "noat-layout"
+description = "NOAT text layout: line layout, text positioning, wrapping, cursor geometry."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+noat-core = { workspace = true }
+noat-unicode = { workspace = true }
+noat-shaping = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]

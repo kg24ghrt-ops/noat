@@ -1,0 +1,329 @@
+{
+  "test_cases": [
+    {
+      "name": "ascii_insert_at_cursor",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "insert_text", "text": "X" }
+      ],
+      "expected": {
+        "text": "aXbc",
+        "cursor": 2,
+        "selection_start": 2,
+        "selection_end": 2,
+        "revision": 1,
+        "cluster_count": 4,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_backspace_deletes_cluster",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "set_selection", "start": 2, "end": 2 },
+        { "op": "delete_backward" }
+      ],
+      "expected": {
+        "text": "ac",
+        "cursor": 1,
+        "selection_start": 1,
+        "selection_end": 1,
+        "revision": 1,
+        "cluster_count": 2,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_forward_delete",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "delete_forward" }
+      ],
+      "expected": {
+        "text": "ac",
+        "cursor": 1,
+        "selection_start": 1,
+        "selection_end": 1,
+        "revision": 1,
+        "cluster_count": 2,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_replace_selection",
+      "initial_text": "abcde",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 3 },
+        { "op": "replace_selection", "text": "XY" }
+      ],
+      "expected": {
+        "text": "aXYde",
+        "cursor": 3,
+        "selection_start": 3,
+        "selection_end": 3,
+        "revision": 1,
+        "cluster_count": 5,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_delete_selection_with_backspace",
+      "initial_text": "abcde",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 3 },
+        { "op": "delete_backward" }
+      ],
+      "expected": {
+        "text": "ade",
+        "cursor": 1,
+        "selection_start": 1,
+        "selection_end": 1,
+        "revision": 1,
+        "cluster_count": 3,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_select_all",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "select_all" }
+      ],
+      "expected": {
+        "text": "abc",
+        "cursor": 0,
+        "selection_start": 0,
+        "selection_end": 3,
+        "revision": 0,
+        "cluster_count": 3,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_move_cursor_clamped",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "set_selection", "start": 0, "end": 0 },
+        { "op": "move_cursor", "delta": 10 }
+      ],
+      "expected": {
+        "text": "abc",
+        "cursor": 3,
+        "selection_start": 3,
+        "selection_end": 3,
+        "revision": 0,
+        "cluster_count": 3,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "ascii_enter_inserts_newline",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "enter" }
+      ],
+      "expected": {
+        "text": "a\nbc",
+        "cursor": 2,
+        "selection_start": 2,
+        "selection_end": 2,
+        "revision": 1,
+        "cluster_count": 4,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "mixed_ascii_myanmar_insert",
+      "initial_text": "က",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "insert_text", "text": "x" }
+      ],
+      "expected": {
+        "text": "ကx",
+        "cursor": 2,
+        "selection_start": 2,
+        "selection_end": 2,
+        "revision": 1,
+        "cluster_count": 2,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "myanmar_backspace_with_asat",
+      "initial_text": "က်",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "delete_backward" }
+      ],
+      "expected": {
+        "text": "",
+        "cursor": 0,
+        "selection_start": 0,
+        "selection_end": 0,
+        "revision": 1,
+        "cluster_count": 0,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "combining_marks_backspace",
+      "initial_text": "e\u0301",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "delete_backward" }
+      ],
+      "expected": {
+        "text": "",
+        "cursor": 0,
+        "selection_start": 0,
+        "selection_end": 0,
+        "revision": 1,
+        "cluster_count": 0,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "supplementary_character_insert",
+      "initial_text": "a",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "insert_text", "text": "\uD83D\uDE00" }
+      ],
+      "expected": {
+        "text": "a\uD83D\uDE00",
+        "cursor": 2,
+        "selection_start": 2,
+        "selection_end": 2,
+        "revision": 1,
+        "cluster_count": 2,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "composition_lifecycle",
+      "initial_text": "hello",
+      "operations": [
+        { "op": "set_selection", "start": 5, "end": 5 },
+        { "op": "begin_composition", "text": " world" },
+        { "op": "commit_composition" }
+      ],
+      "expected": {
+        "text": "hello world",
+        "cursor": 11,
+        "selection_start": 11,
+        "selection_end": 11,
+        "revision": 2,
+        "cluster_count": 11,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "composition_cancel",
+      "initial_text": "hello",
+      "operations": [
+        { "op": "set_selection", "start": 5, "end": 5 },
+        { "op": "begin_composition", "text": " world" },
+        { "op": "cancel_composition" }
+      ],
+      "expected": {
+        "text": "hello",
+        "cursor": 5,
+        "selection_start": 5,
+        "selection_end": 5,
+        "revision": 2,
+        "cluster_count": 5,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "composition_update",
+      "initial_text": "",
+      "operations": [
+        { "op": "begin_composition", "text": "hello" },
+        { "op": "update_composition", "text": "world" },
+        { "op": "commit_composition" }
+      ],
+      "expected": {
+        "text": "world",
+        "cursor": 5,
+        "selection_start": 5,
+        "selection_end": 5,
+        "revision": 3,
+        "cluster_count": 5,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "replace_selection_with_empty",
+      "initial_text": "abcde",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 4 },
+        { "op": "replace_selection", "text": "" }
+      ],
+      "expected": {
+        "text": "ae",
+        "cursor": 1,
+        "selection_start": 1,
+        "selection_end": 1,
+        "revision": 1,
+        "cluster_count": 2,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "move_cursor_negative_clamped",
+      "initial_text": "abc",
+      "operations": [
+        { "op": "set_selection", "start": 2, "end": 2 },
+        { "op": "move_cursor", "delta": -10 }
+      ],
+      "expected": {
+        "text": "abc",
+        "cursor": 0,
+        "selection_start": 0,
+        "selection_end": 0,
+        "revision": 0,
+        "cluster_count": 3,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "delete_backward_at_start_noop",
+      "initial_text": "a",
+      "operations": [
+        { "op": "set_selection", "start": 0, "end": 0 },
+        { "op": "delete_backward" }
+      ],
+      "expected": {
+        "text": "a",
+        "cursor": 0,
+        "selection_start": 0,
+        "selection_end": 0,
+        "revision": 0,
+        "cluster_count": 1,
+        "has_composition": false
+      }
+    },
+    {
+      "name": "delete_forward_at_end_noop",
+      "initial_text": "a",
+      "operations": [
+        { "op": "set_selection", "start": 1, "end": 1 },
+        { "op": "delete_forward" }
+      ],
+      "expected": {
+        "text": "a",
+        "cursor": 1,
+        "selection_start": 1,
+        "selection_end": 1,
+        "revision": 0,
+        "cluster_count": 1,
+        "has_composition": false
+      }
+    }
+  ]
+}

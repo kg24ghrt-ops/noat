@@ -1,0 +1,166 @@
+name: NOAT Rust CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: noat-rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-validation:
+    name: Host Cargo validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust stable toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          profile: minimal
+          override: true
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+        working-directory: rust
+
+      - name: cargo check --workspace
+        run: cargo check --workspace
+        working-directory: rust
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+        working-directory: rust
+
+      - name: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: rust
+
+  android-compilation:
+    name: Android Rust target compilation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: []
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Android SDK + NDK
+        id: setup-android
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: >-
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;30.0.16248370
+            cmake;3.31.6
+
+      - name: Install Rust stable toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          profile: minimal
+          override: true
+
+      - name: Add Rust Android targets
+        run: |
+          rustup target add aarch64-linux-android
+          rustup target add x86_64-linux-android
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/
+          key: ${{ runner.os }}-cargo-android-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-android-
+
+      - name: Discover NDK root and configure Rust linker paths
+        run: |
+          NDK_ROOT="${ANDROID_NDK_ROOT}"
+          echo "NDK root: $NDK_ROOT"
+
+          AARCH64_LINKER="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
+          X86_64_LINKER="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android31-clang"
+
+          echo "AArch64 linker: $AARCH64_LINKER"
+          echo "x86_64 linker: $X86_64_LINKER"
+
+          if [ ! -f "$AARCH64_LINKER" ]; then
+            echo "ERROR: AArch64 linker not found at $AARCH64_LINKER" >&2
+            echo "NDK contents:" >&2
+            ls "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/" 2>/dev/null || true
+            exit 1
+          fi
+          if [ ! -f "$X86_64_LINKER" ]; then
+            echo "ERROR: x86_64 linker not found at $X86_64_LINKER" >&2
+            exit 1
+          fi
+
+          echo "ANDROID_NDK_ROOT=$NDK_ROOT" >> $GITHUB_ENV
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$AARCH64_LINKER" >> $GITHUB_ENV
+          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$X86_64_LINKER" >> $GITHUB_ENV
+          echo "All NDK toolchain paths configured"
+
+      - name: Build noat-android (cdylib) for aarch64-linux-android
+        run: cargo build --release --package noat-android --target aarch64-linux-android
+        working-directory: rust
+
+      - name: Build noat-android (cdylib) for x86_64-linux-android
+        run: cargo build --release --package noat-android --target x86_64-linux-android
+        working-directory: rust
+
+      - name: Verify ARM64 shared library
+        run: |
+          SO_FILE="rust/target/aarch64-linux-android/release/libnoat_android.so"
+          if [ ! -f "$SO_FILE" ]; then
+            echo "ERROR: libnoat_android.so not found for aarch64" >&2
+            exit 1
+          fi
+          echo "=== ARM64 shared library ==="
+          file "$SO_FILE"
+          file "$SO_FILE" | grep -q "aarch64" || { echo "ERROR: not an aarch64 ELF" >&2; exit 1; }
+
+      - name: Verify x86_64 shared library
+        run: |
+          SO_FILE="rust/target/x86_64-linux-android/release/libnoat_android.so"
+          if [ ! -f "$SO_FILE" ]; then
+            echo "ERROR: libnoat_android.so not found for x86_64" >&2
+            exit 1
+          fi
+          echo "=== x86_64 shared library ==="
+          file "$SO_FILE"
+          file "$SO_FILE" | grep -q "x86-64" || { echo "ERROR: not an x86-64 ELF" >&2; exit 1; }
+
+      - name: Upload Rust shared libraries
+        uses: actions/upload-artifact@v6
+        with:
+          name: rust-android-libraries
+          path: |
+            rust/target/aarch64-linux-android/release/libnoat_android.so
+            rust/target/x86_64-linux-android/release/libnoat_android.so
+          if-no-files-found: error
+          retention-days: 30

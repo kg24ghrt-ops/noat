@@ -186,8 +186,12 @@ jobs:
             "Java_com_example_noat_PaperLib_paperTextGetCursorLine"
             "Java_com_example_noat_PaperLib_paperTextSetComposing"
             "Java_com_example_noat_PaperLib_paperTextClearComposing"
+            "Java_com_example_noat_PaperLib_paperTextGetDocument"
+            "Java_com_example_noat_PaperLib_paperTextGetCursorCluster"
+            "Java_com_example_noat_PaperLib_paperTextDeleteForward"
+            "Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot"
           )
-          for so in app/src/main/jniLibs/*/libpaper-engine.so; do
+          for so in app/src/main/jniLibs/*/libnoat_android.so; do
             echo "=== Checking $so ==="
             DYN_SYMS="$("$LLVM_NM" --dynamic --defined-only "$so" | grep "Java_com_example_noat_PaperLib_" || true)"
             echo "$DYN_SYMS" | sed 's/^/  /'
@@ -211,10 +215,10 @@ jobs:
         run: |
           APK_FILE=$(find ci-out/apk/debug -name "*.apk" | head -1)
           echo "APK: $APK_FILE"
-          unzip -l "$APK_FILE" | grep libpaper-engine.so
+          unzip -l "$APK_FILE" | grep libnoat_android.so
           # Extract and verify
           mkdir -p /tmp/apk-verify
-          unzip -o "$APK_FILE" "lib/arm64-v8a/libpaper-engine.so" -d /tmp/apk-verify/
+          unzip -o "$APK_FILE" "lib/arm64-v8a/libnoat_android.so" -d /tmp/apk-verify/
           NDK_ROOT="${ANDROID_NDK_ROOT}"
           LLVM_NM="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           REQUIRED_EXPORTS=(
@@ -248,8 +252,12 @@ jobs:
             "Java_com_example_noat_PaperLib_paperTextGetCursorLine"
             "Java_com_example_noat_PaperLib_paperTextSetComposing"
             "Java_com_example_noat_PaperLib_paperTextClearComposing"
+            "Java_com_example_noat_PaperLib_paperTextGetDocument"
+            "Java_com_example_noat_PaperLib_paperTextGetCursorCluster"
+            "Java_com_example_noat_PaperLib_paperTextDeleteForward"
+            "Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot"
           )
-          DYN_SYMS="$("$LLVM_NM" --dynamic --defined-only /tmp/apk-verify/lib/arm64-v8a/libpaper-engine.so | grep "Java_com_example_noat_PaperLib_" || true)"
+          DYN_SYMS="$("$LLVM_NM" --dynamic --defined-only /tmp/apk-verify/lib/arm64-v8a/libnoat_android.so | grep "Java_com_example_noat_PaperLib_" || true)"
           echo "$DYN_SYMS" | sed 's/^/  /'
           MISSING=0
           for sym in "${REQUIRED_EXPORTS[@]}"; do
@@ -265,8 +273,8 @@ jobs:
           # Compare SHA-256 with native-binaries metadata
           echo "Verifying SHA-256 provenance..."
           cat ci-out/native-binaries/binaries-metadata.json
-          APK_SO_SHA256=$(sha256sum /tmp/apk-verify/lib/arm64-v8a/libpaper-engine.so | awk '{print $1}')
-          echo "APK libpaper-engine.so SHA-256: $APK_SO_SHA256"
+          APK_SO_SHA256=$(sha256sum /tmp/apk-verify/lib/arm64-v8a/libnoat_android.so | awk '{print $1}')
+          echo "APK libnoat_android.so SHA-256: $APK_SO_SHA256"
           METADATA_SHA256=$(jq -r '.binaries[] | select(.abi=="arm64-v8a") | .sha256' ci-out/native-binaries/binaries-metadata.json)
           echo "Metadata SHA-256: $METADATA_SHA256"
           if [ "$APK_SO_SHA256" != "$METADATA_SHA256" ]; then

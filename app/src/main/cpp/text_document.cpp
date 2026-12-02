@@ -401,6 +401,21 @@ void TextDocument::clear_composing() {
     m_composing_cursor = 0;
 }
 
+void TextDocument::set_composing_range(uint32_t start_byte, uint32_t end_byte) {
+    if (start_byte > end_byte) std::swap(start_byte, end_byte);
+    if (start_byte >= m_utf8.size()) {
+        clear_composing();
+        return;
+    }
+    end_byte = std::min(end_byte, static_cast<uint32_t>(m_utf8.size()));
+    if (start_byte == end_byte) {
+        clear_composing();
+        return;
+    }
+    m_composing = m_utf8.substr(start_byte, end_byte - start_byte);
+    m_composing_cursor = 0;
+}
+
 bool TextDocument::relayout() {
     // Rebuild clusters from current UTF-8.
     rebuild_clusters();

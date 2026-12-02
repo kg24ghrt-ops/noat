@@ -67,6 +67,20 @@ public:
     float textCursorX() const;
     float textCursorY() const;
     uint32_t textCursorLine() const;
+    // Get full document text as UTF-8.
+    std::string textGetDocument() const;
+    // Get cursor position as cluster index.
+    uint32_t textGetCursorCluster() const;
+
+    // ---- Text editing: Snapshot-based API (primary) ----
+    // Sets complete editor state from Android snapshot.
+    // All offsets are UTF-16 code units. Returns true on success.
+    bool textSetEditorSnapshot(
+        const char* utf8_text, uint32_t utf8_byte_length,
+        int32_t selection_start_utf16, int32_t selection_end_utf16,
+        int32_t composing_start_utf16, int32_t composing_end_utf16,
+        uint64_t revision
+    );
 
     // ---- Text (handwriting) GPU support ----
     // A positioned, cluster-aware glyph instance ready for the SDF atlas.
@@ -199,6 +213,13 @@ private:
     VkSemaphore m_imageAvailableSemaphore{VK_NULL_HANDLE};
     VkSemaphore m_renderFinishedSemaphore{VK_NULL_HANDLE};
     VkFence m_inFlightFence{VK_NULL_HANDLE};
+
+    // Paper dimensions for text layout.
+    float m_paper_width_mm = 210.0f;
+    float m_paper_height_mm = 297.0f;
+    float m_rule_gap_mm = 7.1f;
+    float m_rule_top_mm = 25.4f;
+    float m_margin_x_mm = 31.75f;
 
     uint32_t m_width{0};
     uint32_t m_height{0};

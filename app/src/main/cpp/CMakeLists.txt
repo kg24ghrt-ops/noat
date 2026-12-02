@@ -28,7 +28,7 @@ add_library(paper-engine SHARED
 target_include_directories(paper-engine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${THIRD_PARTY}
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../native/paper-headless
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/paper-headless
 )
 
 target_link_libraries(paper-engine PRIVATE

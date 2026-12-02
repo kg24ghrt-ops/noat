@@ -17,17 +17,22 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- IME input target: hidden EditText that receives keyboard input.
-         Forwarded to PaperLib text document. Not visible to user. -->
-    <EditText
+    <!-- IME input target: transparent EditText that receives keyboard input.
+         Forwarded to PaperLib text document. Visually unobtrusive but valid for IME. -->
+    <com.example.noat.input.PaperEditText
         android:id="@+id/ime_input"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:layout_marginStart="1dp"
+        android:layout_marginTop="1dp"
         android:focusable="true"
         android:focusableInTouchMode="true"
         android:imeOptions="flagNoExtractUi|flagNoFullscreen"
         android:inputType="textMultiLine|textImeMultiLine"
-        android:visibility="invisible" />
+        android:background="@android:color/transparent"
+        android:textColor="@android:color/transparent"
+        android:cursorVisible="false"
+        android:visibility="visible" />
 
     <!-- Paper size button: cycles through real stationery sizes (next to the + FAB) -->
     <Button

@@ -13,6 +13,7 @@
 #include "renderer.h"
 #include "text_shaper.h"
 #include "sdf_atlas.h"
+#include "paper_params.h"
 
 #include <cstring>
 #include <sstream>
@@ -22,114 +23,47 @@ namespace {
 
 using namespace noat;
 
-// Host-side mirror of the GLSL 'Params' UBO (std140). Field order and types
-// must match shaders/paper_wear.frag and native/paper-headless/main.cpp exactly.
-struct alignas(16) ParamsMirror {
-    float paper_size_mm_x = 215.9f;
-    float paper_size_mm_y = 279.4f;
-    float warmth = 0.45f;
-    float fiber = 0.90f;
-    float formation = 0.75f;
-    float speckle = 0.35f;
-    float tooth = 0.85f;
-    float aniso = 0.62f;
-    float rule_style = 0.0f;
-    float rule_gap_mm = 7.1f;
-    float rule_top_mm = 25.4f;
-    float rule_weight_mm = 0.22f;
-    float rule_ink_r = 0.62f;
-    float rule_ink_g = 0.76f;
-    float rule_ink_b = 0.85f;
-    float margin_enabled = 1.0f;
-    float margin_x_mm = 31.75f;
-    float margin_ink_r = 0.85f;
-    float margin_ink_g = 0.45f;
-    float margin_ink_b = 0.49f;
-    float print_fade = 0.38f;
-    float light_az_deg = 142.0f;
-    float light_el_deg = 27.0f;
-    float light_intensity = 1.05f;
-    float light_temp_k = 3450.0f;
-    float fill_intensity = 0.45f;
-    float sheen = 0.40f;
-    float exposure = 1.02f;
-    float grain = 0.22f;
-    float vignette = 0.38f;
-    float content_seed = 4321.0f;
-    float graphite_amount = 0.70f;
-    float graphite_darkness = 0.85f;
-    float graphite_smudge = 0.0f;
-    float graphite_eraser = 0.0f;
-    float pen_amount = 0.55f;
-    float pen_color_r = 0.10f;
-    float pen_color_g = 0.16f;
-    float pen_color_b = 0.24f;
-    float pen_feather = 0.50f;
-    float teacher_amount = 0.45f;
-    float teacher_color_r = 0.80f;
-    float teacher_color_g = 0.30f;
-    float teacher_color_b = 0.34f;
-    float teacher_marks = 1.0f;
-    float smudge_amount = 0.25f;
-    float eraser_amount = 0.15f;
-    float quality = 1.0f;
-    float curl_amount = 0.0f;
-    float curl_freq = 0.02f;
-    float corner_lift_amount = 0.0f;
-    float crease_amount = 0.0f;
-    float crease_x = 107.95f;
-    float crease_y = 139.7f;
-    float crease_angle = 0.0f;
-    float hole_style = 0.0f;
-    float edge_style = 0.0f;
-    float coffee_amount = 0.0f;
-    float water_amount = 0.0f;
-    float foxing_amount = 0.0f;
-    float fingerprint_amount = 0.0f;
-    float pencil_smudge_amount = 0.0f;
-    float eraser_abrasion_amount = 0.0f;
-    float edge_aging_amount = 0.0f;
-    float translucency_amount = 0.0f;
-};
-static_assert(sizeof(ParamsMirror) == 272, "ParamsMirror must be 272 bytes");
+// Host-side parameter block mirrors the GLSL 'Params' UBO (std140).
+// It is a single noat::Params instance initialized from default_params().
+// Field order must match shaders/paper_wear.frag and paper_params.h exactly.
 
 noat::AppRenderer& renderer() {
-    static noat::AppRenderer instance;
+    static AppRenderer instance;
     return instance;
 }
 
-ParamsMirror& params() {
-    static ParamsMirror instance;
+Params& params() {
+    static Params instance = default_params();
     return instance;
 }
 
 
 // Map a PaperSizes id to rule style / gap (college ruled by default).
-void applySizeId(const char* sizeId, ParamsMirror& p) {
+void applySizeId(const char* sizeId, Params& p) {
     p.rule_style = 0.0f;  // college
     p.rule_gap_mm = 7.1f;
     p.rule_top_mm = 25.4f;
     if (std::strcmp(sizeId, "A3") == 0) {
-        p.paper_size_mm_x = 297.0f;
-        p.paper_size_mm_y = 420.0f;
+        p.paper_size_mm[0] = 297.0f;
+        p.paper_size_mm[1] = 420.0f;
     } else if (std::strcmp(sizeId, "A4") == 0) {
-        p.paper_size_mm_x = 210.0f;
-        p.paper_size_mm_y = 297.0f;
+        p.paper_size_mm[0] = 210.0f;
+        p.paper_size_mm[1] = 297.0f;
     } else if (std::strcmp(sizeId, "A5") == 0) {
-        p.paper_size_mm_x = 148.0f;
-        p.paper_size_mm_y = 210.0f;
+        p.paper_size_mm[0] = 148.0f;
+        p.paper_size_mm[1] = 210.0f;
     } else if (std::strcmp(sizeId, "A6") == 0) {
-        p.paper_size_mm_x = 105.0f;
-        p.paper_size_mm_y = 148.0f;
+        p.paper_size_mm[0] = 105.0f;
+        p.paper_size_mm[1] = 148.0f;
     } else if (std::strcmp(sizeId, "B5") == 0) {
-        p.paper_size_mm_x = 176.0f;
-        p.paper_size_mm_y = 250.0f;
+        p.paper_size_mm[0] = 176.0f;
+        p.paper_size_mm[1] = 250.0f;
     } else if (std::strcmp(sizeId, "LETTER") == 0) {
-        p.paper_size_mm_x = 215.9f;
-        p.paper_size_mm_y = 279.4f;
+        p.paper_size_mm[0] = 215.9f;
+        p.paper_size_mm[1] = 279.4f;
     } else if (std::strcmp(sizeId, "LEGAL") == 0) {
-        p.paper_size_mm_x = 215.9f;
-        p.paper_size_mm_y = 355.6f;
+        p.paper_size_mm[0] = 215.9f;
+        p.paper_size_mm[1] = 355.6f;
     }
 }
 
@@ -233,6 +167,12 @@ Java_com_example_noat_PaperLib_paperRenderFrame(JNIEnv*, jobject) {
     if (!r.renderFrame()) {
         return;
     }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_noat_PaperLib_paperCaretUpdate(JNIEnv*, jobject, jfloat dtSeconds) {
+    auto& r = renderer();
+    return r.caretUpdate(static_cast<float>(dtSeconds)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
@@ -475,6 +415,40 @@ Java_com_example_noat_PaperLib_paperTextSetComposing(JNIEnv* env, jobject, jstri
 JNIEXPORT void JNICALL
 Java_com_example_noat_PaperLib_paperTextClearComposing(JNIEnv*, jobject) {
     renderer().textClearComposing();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_noat_PaperLib_paperTextGetDocument(JNIEnv* env, jobject) {
+    auto& r = renderer();
+    std::string doc = r.textGetDocument();
+    return env->NewStringUTF(doc.c_str());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_noat_PaperLib_paperTextGetCursorCluster(JNIEnv*, jobject) {
+    return static_cast<jint>(renderer().textGetCursorCluster());
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_noat_PaperLib_paperTextDeleteForward(JNIEnv*, jobject) {
+    renderer().textDeleteForward();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_noat_PaperLib_paperTextSetEditorSnapshot(JNIEnv* env, jobject,
+    jstring text, jint selection_start_utf16, jint selection_end_utf16,
+    jint composing_start_utf16, jint composing_end_utf16, jlong revision) {
+    if (!text) return JNI_FALSE;
+    const char* utf8 = env->GetStringUTFChars(text, nullptr);
+    if (!utf8) return JNI_FALSE;
+    bool success = renderer().textSetEditorSnapshot(
+        utf8, static_cast<uint32_t>(strlen(utf8)),
+        selection_start_utf16, selection_end_utf16,
+        composing_start_utf16, composing_end_utf16,
+        static_cast<uint64_t>(revision)
+    );
+    env->ReleaseStringUTFChars(text, utf8);
+    return success ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"
