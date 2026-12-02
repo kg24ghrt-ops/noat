@@ -654,7 +654,8 @@ mod tests {
         assert_eq!(doc.revision(), 0);
 
         // Apply a valid edit to revision 1.
-        doc.replace_selection("world").unwrap();
+        doc.select_all().unwrap();
+        doc.insert_text("world").unwrap();
         assert_eq!(doc.revision(), 1);
         assert_eq!(doc.snapshot().text, "world");
 
@@ -673,7 +674,7 @@ mod tests {
         let mut doc = Document::new("hello".to_string()).unwrap();
         assert_eq!(doc.revision(), 0);
 
-        let mut same = noat_core::DocumentSnapshot::new("same".to_string()).unwrap();
+        let mut same = DocumentSnapshot::new("same".to_string()).unwrap();
         same.revision = 0;
         assert!(doc.apply_snapshot(same).is_err());
         assert_eq!(doc.revision(), 0);
@@ -685,6 +686,8 @@ mod tests {
         let mut doc = Document::new("a".to_string()).unwrap();
         assert_eq!(doc.revision(), 0);
 
+        // Move cursor to end before inserting.
+        doc.set_cursor(doc.cluster_count()).unwrap();
         doc.insert_text("b").unwrap();
         assert_eq!(doc.revision(), 1);
         assert_eq!(doc.snapshot().text, "ab");
@@ -720,7 +723,7 @@ mod tests {
     // ---- Backspace / forward delete regression tests ----
 
     #[test]
-    fn backspace_deletes_cluster_before_cursor() {
+    fn backspace_deletes_cluster_before_cursor_at_start() {
         let mut doc = Document::new("ab".to_string()).unwrap();
         doc.set_cursor(1).unwrap(); // cursor between a and b
         doc.delete_backward().unwrap();
@@ -730,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn forward_delete_deletes_cluster_at_cursor() {
+    fn forward_delete_deletes_cluster_at_cursor_start() {
         let mut doc = Document::new("ab".to_string()).unwrap();
         doc.set_cursor(0).unwrap(); // cursor before a
         doc.delete_forward().unwrap();
@@ -781,8 +784,8 @@ mod tests {
     #[test]
     fn update_composition_replaces_text() {
         let mut doc = Document::new("ab".to_string()).unwrap();
-        doc.begin_composition("hello".to_string());      // rev 0->1
-        doc.update_composition("world".to_string());     // rev 1->2
+        doc.begin_composition("hello".to_string()); // rev 0->1
+        doc.update_composition("world".to_string()); // rev 1->2
         assert_eq!(doc.composition().unwrap().text, "world");
         assert_eq!(doc.revision(), 2);
     }

@@ -66,33 +66,24 @@ unsafe impl Send for NativeWindow {}
 unsafe impl Sync for NativeWindow {}
 
 /// Global native render state. Kotlin calls are stateless, so all JNI
-/// functions operate on this single shared instance.
+/// functions operate on this single shared instance. The render state
+/// owns the `AssetManagerPtr`, so there is no separate asset-manager
+/// global: `paperSetAssetManager` writes directly into `state.asset_manager`,
+/// and `init_document`/`init_renderer` preserve it across re-initialization.
 static RENDER_STATE: Lazy<Mutex<Option<NativeRenderState>>> = Lazy::new(|| Mutex::new(None));
-
-/// Android AAssetManager configured by Kotlin via `paperSetAssetManager`.
-///
-/// Stored independently of the render state so it survives renderer
-/// initialization, surface recreation, and shutdown. Kotlin may call
-/// `paperSetAssetManager` before the renderer exists; the stored manager
-/// is picked up by `init_renderer`/`init_document` when native state is
-/// created.
-///
-/// The pointer is obtained via `AAssetManager_fromJava` and remains valid
-/// for the lifetime of the Java `AssetManager` object (the Activity's
-/// `assets`, which lives for the app process lifetime). We do NOT retain
-/// the Java jobject itself, only the converted native pointer.
-static ASSET_MANAGER: Lazy<Mutex<Option<AssetManagerPtr>>> =
-    Lazy::new(|| Mutex::new(None));
 
 /// Android AAssetManager pointer wrapped to be Send + Sync.
 ///
 /// Stored as a raw `*mut c_void` so the type is usable on host CI runners
 /// without the Android NDK. On Android this points to an `AAssetManager`
-/// obtained via `AAssetManager_fromJava()`.
+/// obtained via `AAssetManager_fromJava()`. Owned by `NativeRenderState`
+/// (no separate global).
 pub struct AssetManagerPtr(*mut std::ffi::c_void);
 
 unsafe impl Send for AssetManagerPtr {}
 unsafe impl Sync for AssetManagerPtr {}
+
+/// Native render state.
 #[derive(Default)]
 pub struct NativeRenderState {
     pub renderer: Option<Renderer>,
@@ -244,11 +235,7 @@ unsafe fn load_font_asset(
     }
     let font_name_c = std::ffi::CString::new(font_name).ok()?;
     let asset = unsafe {
-        ndk::AAssetManager_open(
-            am,
-            font_name_c.as_ptr(),
-            ndk::AASSET_MODE_BUFFER as i32,
-        )
+        ndk::AAssetManager_open(am, font_name_c.as_ptr(), ndk::AASSET_MODE_BUFFER as i32)
     };
     if asset.is_null() {
         return None;
@@ -401,32 +388,27 @@ pub unsafe fn init_renderer(
         .map_err(AndroidError::Render)?;
 
     let mut state = lock_state()?;
-    let existing_doc = if state.is_some() {
-        // Re-initialization: release previous surface/window but preserve document.
+    let (existing_doc, existing_asset_manager) = if state.is_some() {
+        // Re-initialization: release previous surface/window but preserve
+        // document and asset manager.
         let existing = state.as_mut().unwrap();
         let existing_doc = existing.document.take();
+        let am = existing.asset_manager.take();
         shutdown_locked(existing);
-        existing_doc
+        (existing_doc, am)
     } else {
-        None
+        (None, None)
     };
 
     // Initialize a default document if none exists.
     let doc = existing_doc.unwrap_or(Document::default());
-
-    // Pick up any AssetManager previously configured via paperSetAssetManager,
-    // so Kotlin can call it before the renderer exists.
-    let configured_asset_manager = {
-        let am_guard = ASSET_MANAGER.lock().ok();
-        am_guard.and_then(|g| g.as_ref().map(|p| AssetManagerPtr(p.0)))
-    };
 
     *state = Some(NativeRenderState {
         renderer: Some(renderer),
         document: Some(doc),
         window: Some(NativeWindow(window)),
         instances: Vec::new(),
-        asset_manager: configured_asset_manager,
+        asset_manager: existing_asset_manager,
         atlas_texture: None,
         atlas_view: None,
         atlas_sampler: None,
@@ -449,17 +431,14 @@ pub fn init_document(text: Option<String>) -> Result<(), AndroidError> {
     if state.is_some() {
         state.as_mut().unwrap().document = Some(doc);
     } else {
-        // Pick up any AssetManager previously configured via paperSetAssetManager.
-        let configured_asset_manager = {
-            let am_guard = ASSET_MANAGER.lock().ok();
-            am_guard.and_then(|g| g.as_ref().map(|p| AssetManagerPtr(p.0)))
-        };
+        // No renderer/document state exists yet; asset manager (if any) was
+        // already stored here by paperSetAssetManager. Fresh state has none.
         *state = Some(NativeRenderState {
             renderer: None,
             document: Some(doc),
             window: None,
             instances: Vec::new(),
-            asset_manager: configured_asset_manager,
+            asset_manager: None,
             atlas_texture: None,
             atlas_view: None,
             atlas_sampler: None,
@@ -649,27 +628,59 @@ pub fn set_editor_snapshot(
         return false;
     }
 
-    // Convert UTF-16 offsets to UTF-8 byte offsets.
-    let selection_start = utf16_to_utf8_safe(text, selection_start_utf16 as u32);
-    let selection_end = utf16_to_utf8_safe(text, selection_end_utf16 as u32);
+    // Convert UTF-16 offsets to UTF-8 byte offsets. Invalid offsets reject
+    // the snapshot (propagate UnicodeError to the JNI boundary as false).
+    let selection_start = match noat_unicode::utf16_to_utf8(
+        text,
+        noat_unicode::Utf16Units(selection_start_utf16 as usize),
+    ) {
+        Ok(noat_unicode::Utf8Bytes(b)) => b,
+        Err(_) => return false,
+    };
+    let selection_end = match noat_unicode::utf16_to_utf8(
+        text,
+        noat_unicode::Utf16Units(selection_end_utf16 as usize),
+    ) {
+        Ok(noat_unicode::Utf8Bytes(b)) => b,
+        Err(_) => return false,
+    };
     let (composing_start, composing_end) = if composing_start_utf16 < 0 || composing_end_utf16 < 0 {
         (None, None)
     } else {
         (
-            Some(utf16_to_utf8_safe(text, composing_start_utf16 as u32)),
-            Some(utf16_to_utf8_safe(text, composing_end_utf16 as u32)),
+            Some(
+                match noat_unicode::utf16_to_utf8(
+                    text,
+                    noat_unicode::Utf16Units(composing_start_utf16 as usize),
+                ) {
+                    Ok(noat_unicode::Utf8Bytes(b)) => b,
+                    Err(_) => return false,
+                },
+            ),
+            Some(
+                match noat_unicode::utf16_to_utf8(
+                    text,
+                    noat_unicode::Utf16Units(composing_end_utf16 as usize),
+                ) {
+                    Ok(noat_unicode::Utf8Bytes(b)) => b,
+                    Err(_) => return false,
+                },
+            ),
         )
     };
 
-    // Convert UTF-8 byte offsets to cluster indices.
-    let start_cluster = match utf8_to_cluster_safe(text, selection_start) {
-        Some(c) => c,
-        None => return false,
-    };
-    let end_cluster = match utf8_to_cluster_safe(text, selection_end) {
-        Some(c) => c,
-        None => return false,
-    };
+    // Convert UTF-8 byte offsets to cluster indices. Offsets inside
+    // multi-byte sequences reject the snapshot.
+    let start_cluster =
+        match noat_unicode::utf8_to_grapheme(text, noat_unicode::Utf8Bytes(selection_start)) {
+            Ok(noat_unicode::GraphemeIndex(i)) => i,
+            Err(_) => return false,
+        };
+    let end_cluster =
+        match noat_unicode::utf8_to_grapheme(text, noat_unicode::Utf8Bytes(selection_end)) {
+            Ok(noat_unicode::GraphemeIndex(i)) => i,
+            Err(_) => return false,
+        };
 
     // Build the new snapshot.
     let new_text = text.to_string();
@@ -687,13 +698,13 @@ pub fn set_editor_snapshot(
 
     // Set composing region if provided.
     if let (Some(cs), Some(ce)) = (composing_start, composing_end) {
-        let cs_cluster = match utf8_to_cluster_safe(text, cs) {
-            Some(c) => c,
-            None => return false,
+        let cs_cluster = match noat_unicode::utf8_to_grapheme(text, noat_unicode::Utf8Bytes(cs)) {
+            Ok(noat_unicode::GraphemeIndex(i)) => i,
+            Err(_) => return false,
         };
-        let ce_cluster = match utf8_to_cluster_safe(text, ce) {
-            Some(c) => c,
-            None => return false,
+        let ce_cluster = match noat_unicode::utf8_to_grapheme(text, noat_unicode::Utf8Bytes(ce)) {
+            Ok(noat_unicode::GraphemeIndex(i)) => i,
+            Err(_) => return false,
         };
         if cs_cluster <= ce_cluster {
             snapshot.composition = Some(noat_core::Composition {
@@ -705,31 +716,6 @@ pub fn set_editor_snapshot(
 
     // Apply atomically.
     doc.apply_snapshot(snapshot).is_ok()
-}
-
-/// Safely convert UTF-16 offset to UTF-8 byte offset.
-/// Returns the offset clamped to valid boundaries if invalid.
-fn utf16_to_utf8_safe(text: &str, utf16_offset: u32) -> usize {
-    match noat_unicode::utf16_to_utf8(text, noat_unicode::Utf16Units(utf16_offset as usize)) {
-        Ok(noat_unicode::Utf8Bytes(b)) => b,
-        Err(_) => {
-            // Fallback: clamp to nearest valid boundary.
-            if utf16_offset as usize <= text.len() {
-                utf16_offset as usize
-            } else {
-                text.len()
-            }
-        }
-    }
-}
-
-/// Safely convert UTF-8 byte offset to cluster index.
-/// Returns None if the offset is invalid or inside a multi-byte sequence.
-fn utf8_to_cluster_safe(text: &str, byte_offset: usize) -> Option<usize> {
-    match noat_unicode::utf8_to_grapheme(text, noat_unicode::Utf8Bytes(byte_offset)) {
-        Ok(noat_unicode::GraphemeIndex(i)) => Some(i),
-        Err(_) => None,
-    }
 }
 
 /// Upload glyph instances to the renderer.
@@ -976,36 +962,44 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetAssetManager(
     asset_manager: jni::sys::jobject,
 ) {
     if asset_manager.is_null() {
-        // Clear any previously set manager.
-        if let Ok(mut guard) = ASSET_MANAGER.lock() {
-            *guard = None;
-        }
-        if let Ok(mut state) = lock_state() {
-            if let Some(s) = state.as_mut() {
-                s.asset_manager = None;
-            }
+        // Clear the manager in render state.
+        if let Ok(mut state) = lock_state()
+            && let Some(s) = state.as_mut()
+        {
+            s.asset_manager = None;
         }
         return;
     }
 
     // Convert the Java AssetManager jobject to a native AAssetManager pointer
     // via the Android NDK AAssetManager_fromJava() function.
-    let am = unsafe { ndk::AAssetManager_fromJava(env, asset_manager) };
+    //
+    // Cast env through *mut _ to reconcile jni::sys::JNIEnv (jni-sys 0.3)
+    // with ndk_sys::JNIEnv (jni-sys 0.4); both are pointers to the same
+    // opaque JNINativeInterface_ C struct. Mirrors window_from_surface which
+    // uses the same cast.
+    let am = unsafe { ndk::AAssetManager_fromJava(env as *mut _, asset_manager) };
     if am.is_null() {
         return;
     }
 
-    // Store in the persistent static so it survives renderer init/recreation.
-    if let Ok(mut guard) = ASSET_MANAGER.lock() {
-        *guard = Some(AssetManagerPtr(am as *mut std::ffi::c_void));
-    }
+    let ptr = AssetManagerPtr(am as *mut std::ffi::c_void);
 
-    // Also populate render state if it already exists.
-    if let Ok(mut state) = lock_state() {
-        if let Some(s) = state.as_mut() {
-            s.asset_manager = Some(AssetManagerPtr(am as *mut std::ffi::c_void));
+    // Store directly in render state, creating it if Kotlin called this
+    // before the renderer/document existed so the manager persists across
+    // init/recreation. No separate asset-manager global is kept.
+    let mut state = match lock_state() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let state_mut = match state.as_mut() {
+        Some(s) => s,
+        None => {
+            *state = Some(NativeRenderState::default());
+            state.as_mut().unwrap()
         }
-    }
+    };
+    state_mut.asset_manager = Some(ptr);
 }
 
 /// Host-side stub for `paperSetAssetManager`. The Android NDK is unavailable

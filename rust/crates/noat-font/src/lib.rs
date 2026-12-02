@@ -1476,8 +1476,7 @@ mod tests {
     #[test]
     fn sdf_instance_new() {
         let inst = SdfGlyphInstance::new(
-            10.0, 20.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5,
-            0.0, 0.0, 1.0, 1.0,
+            10.0, 20.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5, 0.0, 0.0, 1.0, 1.0,
         );
         assert_eq!(inst.pos_x, 10.0);
         assert_eq!(inst.pos_y, 20.0);
@@ -1527,7 +1526,7 @@ mod tests {
     fn font_with_directory(tags: &[u32]) -> Vec<u8> {
         let mut buf = minimal_sfnt_header(tags.len() as u16);
         let dir_start = 12u32;
-        for (i, tag) in tags.iter().enumerate() {
+        for tag in tags.iter() {
             // Each entry's offset points just past the directory (no data).
             let offset = dir_start + (tags.len() as u32 * 16);
             buf.extend_from_slice(&table_dir_entry(*tag, offset, 0));
@@ -1615,16 +1614,20 @@ mod tests {
     fn find_table_lifetime_tied_to_font_data() {
         // Verify that find_table returns a borrow (no 'static transmute).
         // A font with 'head' directory entry; find_table borrows font_data.
+        // Directory entry length must fit within the file bounds.
         let mut buf = minimal_sfnt_header(1);
-        buf.extend_from_slice(&table_dir_entry(TAG_HEAD, 12, 52));
-        // head table: 52 bytes is enough for [18..20] and [50..52].
+        // File has 12 (header) + 16 (directory) = 28 bytes.
+        // Entry at offset 12 can have at most 16 bytes.
+        buf.extend_from_slice(&table_dir_entry(TAG_HEAD, 12, 16));
+        // Pad so head.data[18..20] and head.data[50..52] reads in callers
+        // don't panic; find_table itself only checks directory bounds.
+        buf.resize(64, 0);
         let font = buf;
         let result = find_table(&font, TAG_HEAD);
         assert!(result.is_ok());
         // The returned TableRef borrows `font`; dropping font would invalidate it.
         // This test just confirms compilation/behavior of the borrowed API.
         let _ = result.unwrap();
-        assert!(true);
     }
 }
 

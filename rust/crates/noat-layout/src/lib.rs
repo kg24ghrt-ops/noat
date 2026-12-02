@@ -255,9 +255,11 @@ impl LayoutEngine {
 
     /// Break a single shaped paragraph into multiple text lines.
     ///
-    /// Uses a greedy line-breaking algorithm: accumulate glyphs until
-    /// the next glyph would exceed `x_max`, then break at the last
-    /// opportunity (space preferred, cluster boundary fallback).
+    /// Uses a greedy line-breaking algorithm with space preference:
+    /// accumulate glyphs until the next one would exceed `x_max`, then
+    /// break at the last space if one exists on the line, otherwise at
+    /// the cluster boundary. If a single glyph is wider than the line,
+    /// it overflows (breaks at that glyph).
     #[allow(clippy::too_many_arguments)]
     fn break_paragraph(
         &self,
@@ -281,33 +283,49 @@ impl LayoutEngine {
 
         while start_idx < glyphs.len() {
             // Accumulate glyphs until the next one would exceed x_max.
+            // Track the last space index for space-preferred breaking.
             let mut x_pos: f32 = 0.0;
             let mut end_idx = start_idx;
+            let mut last_space_idx: Option<usize> = None;
 
             while end_idx < glyphs.len() {
                 let next_x = x_pos + glyphs[end_idx].x_advance;
                 if next_x > x_max {
                     break;
                 }
+                if glyphs[end_idx].is_space {
+                    last_space_idx = Some(end_idx);
+                }
                 x_pos = next_x;
                 end_idx += 1;
             }
 
+            // Prefer breaking after the last space if we hit the line
+            // limit; otherwise break at the cluster boundary.
+            let mut break_idx =
+                if end_idx < glyphs.len() && last_space_idx.is_some_and(|i| i >= start_idx) {
+                    last_space_idx.unwrap() + 1
+                } else {
+                    end_idx
+                };
+
             // If no glyphs fit (single glyph wider than line), break at
             // that glyph anyway (overflow).
-            if end_idx == start_idx {
-                end_idx = start_idx + 1;
+            if break_idx == start_idx {
+                break_idx = start_idx + 1;
             }
 
-            // Build the line. First compute total advance, then position glyphs
-            // with alignment offset.
-            let line_advance: f32 = glyphs[start_idx..end_idx].iter().map(|g| g.x_advance).sum();
-            let line_glyphs: Vec<noat_shaping::GlyphInstance> = glyphs[start_idx..end_idx]
+            // Build the line.
+            let line_advance: f32 = glyphs[start_idx..break_idx]
+                .iter()
+                .map(|g| g.x_advance)
+                .sum();
+            let line_glyphs: Vec<noat_shaping::GlyphInstance> = glyphs[start_idx..break_idx]
                 .iter()
                 .map(|g| self.position_glyph(g, x_start, *y, line_advance, x_max))
                 .collect();
-            let end_cluster = if end_idx < glyphs.len() {
-                glyphs[end_idx].cluster_id
+            let end_cluster = if break_idx < glyphs.len() {
+                glyphs[break_idx].cluster_id
             } else {
                 glyphs.last().unwrap().cluster_id + 1
             };
@@ -332,7 +350,7 @@ impl LayoutEngine {
                 *y = self.ruled.top_margin_mm;
             }
 
-            start_idx = end_idx;
+            start_idx = break_idx;
             if start_idx < glyphs.len() {
                 start_cluster = glyphs[start_idx].cluster_id;
             }
@@ -374,6 +392,7 @@ impl LayoutEngine {
             y_offset: g.y_offset + y,
             x_pos: g.x_pos + x_start + x_offset,
             y_pos: g.y_pos + y,
+            is_space: g.is_space,
         }
     }
 
@@ -522,6 +541,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 0.0,
                 y_pos: 0.0,
+                is_space: false,
             }],
         }];
         let result = engine.layout(&shaped, doc.snapshot()).unwrap();
@@ -551,6 +571,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 40.0,
                 y_pos: 0.0,
+                is_space: false,
             }],
         }];
         let result = engine.layout(&shaped, doc.snapshot()).unwrap();
@@ -643,6 +664,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 0.0,
                 y_pos: 0.0,
+                is_space: i % 2 == 1, // spaces at odd indices in "a b c d ..."
             })
             .collect();
 
@@ -709,6 +731,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 0.0,
                 y_pos: 0.0,
+                is_space: false,
             }],
         }];
 
@@ -741,6 +764,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 0.0,
                 y_pos: 0.0,
+                is_space: false,
             }],
         }];
 
@@ -782,6 +806,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 0.0,
                 y_pos: 0.0,
+                is_space: false,
             }],
         }];
 
@@ -825,6 +850,7 @@ mod tests {
                 y_offset: 0.0,
                 x_pos: 0.0,
                 y_pos: 0.0,
+                is_space: false,
             })
             .collect();
 
@@ -872,6 +898,7 @@ mod tests {
                     y_offset: 0.0,
                     x_pos: 0.0,
                     y_pos: 0.0,
+                    is_space: false,
                 },
                 noat_shaping::GlyphInstance {
                     glyph_id: 1,
@@ -882,6 +909,7 @@ mod tests {
                     y_offset: 0.0,
                     x_pos: 14.4,
                     y_pos: 0.0,
+                    is_space: false,
                 },
             ],
         }];
@@ -917,6 +945,7 @@ mod tests {
                     y_offset: 0.0,
                     x_pos: 0.0,
                     y_pos: 0.0,
+                    is_space: false,
                 },
                 noat_shaping::GlyphInstance {
                     glyph_id: 1,
@@ -927,6 +956,7 @@ mod tests {
                     y_offset: 0.0,
                     x_pos: 14.4,
                     y_pos: 0.0,
+                    is_space: false,
                 },
             ],
         }];

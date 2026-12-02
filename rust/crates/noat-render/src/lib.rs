@@ -320,6 +320,10 @@ pub enum RenderError {
     SurfaceConfiguration(String),
     #[error("shader compilation failed: {0}")]
     ShaderCompilation(String),
+
+    #[error("params json error: {0}")]
+    ParamsJson(String),
+
     #[error("pipeline creation failed: {0}")]
     PipelineCreation(String),
     #[error("texture creation failed: {0}")]
@@ -406,6 +410,195 @@ pub struct ParamsUniform {
     pub _pad0: f32,
     pub _pad1: f32,
     pub _pad2: f32,
+}
+
+/// Paper rendering parameters as they appear in the JSON param files
+/// (`params/paper_base.json`, `paper_content.json`, `paper_wear.json`).
+///
+/// All fields are optional so missing keys fall back to `ParamsUniform`
+/// defaults. Array-typed RGB fields (`rule_ink`, `margin_ink`, `pen_color`,
+/// `teacher_color`) are flattened into the individual `*_r/*_g/*_b`
+/// `ParamsUniform` fields during conversion.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct PaperParamsJson {
+    pub seed: Option<i64>,
+    pub paper_size_mm: Option<[f32; 2]>,
+    pub warmth: Option<f32>,
+    pub fiber: Option<f32>,
+    pub formation: Option<f32>,
+    pub speckle: Option<f32>,
+    pub tooth: Option<f32>,
+    pub aniso: Option<f32>,
+    pub rule_style: Option<i64>,
+    pub rule_gap_mm: Option<f32>,
+    pub rule_top_mm: Option<f32>,
+    pub rule_weight_mm: Option<f32>,
+    pub rule_ink: Option<[f32; 3]>,
+    pub margin_enabled: Option<i64>,
+    pub margin_x_mm: Option<f32>,
+    pub margin_ink: Option<[f32; 3]>,
+    pub print_fade: Option<f32>,
+    pub light_az_deg: Option<f32>,
+    pub light_el_deg: Option<f32>,
+    pub light_intensity: Option<f32>,
+    pub light_temp_k: Option<f32>,
+    pub fill_intensity: Option<f32>,
+    pub sheen: Option<f32>,
+    pub exposure: Option<f32>,
+    pub grain: Option<f32>,
+    pub vignette: Option<f32>,
+    /// Quality as written in JSON (e.g. `"standard"`). Converted to an f32.
+    pub quality: Option<String>,
+    pub content_seed: Option<f32>,
+    pub graphite_amount: Option<f32>,
+    pub graphite_darkness: Option<f32>,
+    pub graphite_smudge: Option<f32>,
+    pub graphite_eraser: Option<f32>,
+    pub pen_amount: Option<f32>,
+    pub pen_color: Option<[f32; 3]>,
+    pub pen_feather: Option<f32>,
+    pub teacher_amount: Option<f32>,
+    pub teacher_color: Option<[f32; 3]>,
+    pub teacher_marks: Option<f32>,
+    pub smudge_amount: Option<f32>,
+    pub eraser_amount: Option<f32>,
+    pub curl_amount: Option<f32>,
+    pub curl_freq: Option<f32>,
+    pub corner_lift_amount: Option<f32>,
+    pub crease_amount: Option<f32>,
+    pub crease_x: Option<f32>,
+    pub crease_y: Option<f32>,
+    pub crease_angle: Option<f32>,
+    pub hole_style: Option<i64>,
+    pub edge_style: Option<i64>,
+    pub coffee_amount: Option<f32>,
+    pub water_amount: Option<f32>,
+    pub foxing_amount: Option<f32>,
+    pub fingerprint_amount: Option<f32>,
+    pub pencil_smudge_amount: Option<f32>,
+    pub eraser_abrasion_amount: Option<f32>,
+    pub edge_aging_amount: Option<f32>,
+    pub translucency_amount: Option<f32>,
+}
+
+/// Parse a quality string into an f32.
+fn quality_from_json(value: &Option<String>) -> f32 {
+    match value.as_deref() {
+        Some("low") => 0.25,
+        Some("standard") | None => 1.0,
+        Some("high") => 2.0,
+        Some(other) => other.parse::<f32>().unwrap_or(1.0),
+    }
+}
+
+/// Convert an optional `[f32; 3]` array into three f32 components.
+fn rgb_from_json(value: &Option<[f32; 3]>, defaults: (f32, f32, f32)) -> (f32, f32, f32) {
+    match value {
+        Some([r, g, b]) => (*r, *g, *b),
+        None => defaults,
+    }
+}
+
+impl ParamsUniform {
+    /// Load paper parameters from a JSON file and return a [`ParamsUniform`].
+    ///
+    /// Missing JSON keys fall back to [`ParamsUniform::default`] values.
+    /// Returns [`RenderError::ParamsJson`] on IO or parse errors.
+    pub fn from_json_file(path: &str) -> Result<Self, RenderError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| RenderError::ParamsJson(format!("reading {path}: {e}")))?;
+        let json: PaperParamsJson = serde_json::from_str(&text)
+            .map_err(|e| RenderError::ParamsJson(format!("parsing {path}: {e}")))?;
+        Ok(Self::from_json(&json))
+    }
+
+    /// Build a [`ParamsUniform`] from a parsed [`PaperParamsJson`].
+    pub fn from_json(json: &PaperParamsJson) -> Self {
+        let (rule_ink_r, rule_ink_g, rule_ink_b) =
+            rgb_from_json(&json.rule_ink, (0.62, 0.76, 0.85));
+        let (margin_ink_r, margin_ink_g, margin_ink_b) =
+            rgb_from_json(&json.margin_ink, (0.85, 0.45, 0.49));
+        let (pen_color_r, pen_color_g, pen_color_b) =
+            rgb_from_json(&json.pen_color, (0.10, 0.16, 0.24));
+        let (teacher_color_r, teacher_color_g, teacher_color_b) =
+            rgb_from_json(&json.teacher_color, (0.80, 0.30, 0.34));
+
+        Self {
+            paper_size_mm: json.paper_size_mm.unwrap_or([215.9, 279.4]),
+            warmth: json.warmth.unwrap_or(0.45),
+            fiber: json.fiber.unwrap_or(0.90),
+            formation: json.formation.unwrap_or(0.75),
+            speckle: json.speckle.unwrap_or(0.35),
+            tooth: json.tooth.unwrap_or(0.85),
+            aniso: json.aniso.unwrap_or(0.62),
+            rule_style: json.rule_style.unwrap_or(0) as f32,
+            rule_gap_mm: json.rule_gap_mm.unwrap_or(7.1),
+            rule_top_mm: json.rule_top_mm.unwrap_or(25.4),
+            rule_weight_mm: json.rule_weight_mm.unwrap_or(0.22),
+            rule_ink_r,
+            rule_ink_g,
+            rule_ink_b,
+            margin_enabled: json.margin_enabled.unwrap_or(1) as f32,
+            margin_x_mm: json.margin_x_mm.unwrap_or(31.75),
+            margin_ink_r,
+            margin_ink_g,
+            margin_ink_b,
+            print_fade: json.print_fade.unwrap_or(0.38),
+            light_az_deg: json.light_az_deg.unwrap_or(142.0),
+            light_el_deg: json.light_el_deg.unwrap_or(27.0),
+            light_intensity: json.light_intensity.unwrap_or(1.05),
+            light_temp_k: json.light_temp_k.unwrap_or(3450.0),
+            fill_intensity: json.fill_intensity.unwrap_or(0.45),
+            sheen: json.sheen.unwrap_or(0.40),
+            exposure: json.exposure.unwrap_or(1.02),
+            grain: json.grain.unwrap_or(0.22),
+            vignette: json.vignette.unwrap_or(0.38),
+            // JSON `seed` (int) maps to `content_seed`; explicit
+            // `content_seed` takes precedence.
+            content_seed: json
+                .content_seed
+                .or(json.seed.map(|s| s as f32))
+                .unwrap_or(4321.0),
+            graphite_amount: json.graphite_amount.unwrap_or(0.70),
+            graphite_darkness: json.graphite_darkness.unwrap_or(0.85),
+            graphite_smudge: json.graphite_smudge.unwrap_or(0.0),
+            graphite_eraser: json.graphite_eraser.unwrap_or(0.0),
+            pen_amount: json.pen_amount.unwrap_or(0.55),
+            pen_color_r,
+            pen_color_g,
+            pen_color_b,
+            pen_feather: json.pen_feather.unwrap_or(0.50),
+            teacher_amount: json.teacher_amount.unwrap_or(0.45),
+            teacher_color_r,
+            teacher_color_g,
+            teacher_color_b,
+            teacher_marks: json.teacher_marks.unwrap_or(1.0),
+            smudge_amount: json.smudge_amount.unwrap_or(0.25),
+            eraser_amount: json.eraser_amount.unwrap_or(0.15),
+            quality: quality_from_json(&json.quality),
+            curl_amount: json.curl_amount.unwrap_or(0.0),
+            curl_freq: json.curl_freq.unwrap_or(0.02),
+            corner_lift_amount: json.corner_lift_amount.unwrap_or(0.0),
+            crease_amount: json.crease_amount.unwrap_or(0.0),
+            crease_x: json.crease_x.unwrap_or(107.95),
+            crease_y: json.crease_y.unwrap_or(139.7),
+            crease_angle: json.crease_angle.unwrap_or(0.0),
+            hole_style: json.hole_style.unwrap_or(0) as f32,
+            edge_style: json.edge_style.unwrap_or(0) as f32,
+            coffee_amount: json.coffee_amount.unwrap_or(0.0),
+            water_amount: json.water_amount.unwrap_or(0.0),
+            foxing_amount: json.foxing_amount.unwrap_or(0.0),
+            fingerprint_amount: json.fingerprint_amount.unwrap_or(0.0),
+            pencil_smudge_amount: json.pencil_smudge_amount.unwrap_or(0.0),
+            eraser_abrasion_amount: json.eraser_abrasion_amount.unwrap_or(0.0),
+            edge_aging_amount: json.edge_aging_amount.unwrap_or(0.0),
+            translucency_amount: json.translucency_amount.unwrap_or(0.0),
+            _pad0: 0.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
+        }
+    }
 }
 
 impl Default for ParamsUniform {
@@ -728,8 +921,15 @@ impl TextGeometry {
     ///
     /// Glyphs sharing a `cluster_id` (e.g. Myanmar stacked consonants +
     /// marks) receive identical position/scale so they render as a unit.
+    ///
+    /// Per-glyph atlas UVs are looked up from `atlas` by `glyph_id`.
+    /// Glyphs without an atlas entry fall back to full-atlas UVs
+    /// (0, 0, 1, 1). Glyph color defaults to black; callers that need
+    /// non-black text should overwrite `color_r/color_g/color_b` after
+    /// construction.
     pub fn from_layout(
         layout: &noat_layout::LayoutResult,
+        atlas: &GlyphAtlas,
         paper_width_mm: f32,
         paper_height_mm: f32,
         font_size_pt: f32,
@@ -739,6 +939,9 @@ impl TextGeometry {
 
         let clip_scale_x = 2.0 / paper_width_mm;
         let clip_scale_y = 2.0 / paper_height_mm;
+
+        let atlas_w = atlas.width as f32;
+        let atlas_h = atlas.height as f32;
 
         let mut lines = Vec::new();
         let mut total_instances: u32 = 0;
@@ -759,6 +962,19 @@ impl TextGeometry {
                     let scale_x = advance_mm * clip_scale_x;
                     let scale_y = font_size_mm * clip_scale_y;
 
+                    // Look up atlas UVs for this glyph_id.
+                    let (uv_x, uv_y, uv_w, uv_h) = atlas
+                        .find(g.glyph_id)
+                        .map(|e| {
+                            (
+                                e.atlas_x as f32 / atlas_w,
+                                e.atlas_y as f32 / atlas_h,
+                                e.atlas_w as f32 / atlas_w,
+                                e.atlas_h as f32 / atlas_h,
+                            )
+                        })
+                        .unwrap_or((0.0, 0.0, 1.0, 1.0));
+
                     SdfGlyphInstance {
                         pos_x,
                         pos_y,
@@ -770,10 +986,10 @@ impl TextGeometry {
                         color_b: 0.0,
                         color_a: 1.0,
                         cluster_id: g.cluster_id as f32,
-                        uv_x: 0.0,
-                        uv_y: 0.0,
-                        uv_w: 1.0,
-                        uv_h: 1.0,
+                        uv_x,
+                        uv_y,
+                        uv_w,
+                        uv_h,
                         pad0: 0.0,
                         pad1: 0.0,
                     }
@@ -1121,20 +1337,13 @@ impl RenderResources {
                             offset: 16,
                             shader_location: 2,
                         },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32,
-                            offset: 32,
-                            shader_location: 3,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32,
-                            offset: 36,
-                            shader_location: 4,
-                        },
+                        // shader_location 3 = inst_uv (vec4) reads uv_x..uv_h
+                        // at offset 40. rotation (offset 32) and cluster_id
+                        // (offset 36) are not vertex inputs and are skipped.
                         wgpu::VertexAttribute {
                             format: wgpu::VertexFormat::Float32x4,
                             offset: 40,
-                            shader_location: 5,
+                            shader_location: 3,
                         },
                     ],
                 })],
@@ -1557,22 +1766,25 @@ impl Renderer {
         // Recreate the glyph bind group so it references the new texture
         // view and sampler (the old bind group would otherwise keep pointing
         // at the previous texture).
-        resources.glyph_bind_group = resources.device.create_bind_group(
-            &wgpu::BindGroupDescriptor {
-                label: Some("glyph-bind-group"),
-                layout: &resources.glyph_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&resources.atlas_texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
-                    },
-                ],
-            },
-        );
+        resources.glyph_bind_group =
+            resources
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("glyph-bind-group"),
+                    layout: &resources.glyph_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                &resources.atlas_texture_view,
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
+                        },
+                    ],
+                });
 
         Ok(())
     }
@@ -1701,6 +1913,67 @@ mod tests {
     }
 
     #[test]
+    fn params_from_json_maps_arrays_and_defaults() {
+        let json = PaperParamsJson {
+            rule_ink: Some([0.1, 0.2, 0.3]),
+            margin_ink: Some([0.4, 0.5, 0.6]),
+            pen_color: Some([0.7, 0.8, 0.9]),
+            teacher_color: Some([1.0, 0.0, 0.0]),
+            quality: Some("high".to_string()),
+            ..PaperParamsJson::default()
+        };
+        let p = ParamsUniform::from_json(&json);
+        assert_eq!((p.rule_ink_r, p.rule_ink_g, p.rule_ink_b), (0.1, 0.2, 0.3));
+        assert_eq!(
+            (p.margin_ink_r, p.margin_ink_g, p.margin_ink_b),
+            (0.4, 0.5, 0.6)
+        );
+        assert_eq!(
+            (p.pen_color_r, p.pen_color_g, p.pen_color_b),
+            (0.7, 0.8, 0.9)
+        );
+        assert_eq!(
+            (p.teacher_color_r, p.teacher_color_g, p.teacher_color_b),
+            (1.0, 0.0, 0.0)
+        );
+        assert_eq!(p.quality, 2.0);
+        // Missing keys fall back to defaults.
+        assert_eq!(p.warmth, 0.45);
+        assert_eq!(p.content_seed, 4321.0);
+    }
+
+    #[test]
+    fn params_from_json_seed_maps_to_content_seed() {
+        let json = PaperParamsJson {
+            seed: Some(777),
+            ..PaperParamsJson::default()
+        };
+        let p = ParamsUniform::from_json(&json);
+        assert_eq!(p.content_seed, 777.0);
+    }
+
+    #[test]
+    fn params_from_json_file_loads_fixture() {
+        let manifest_dir = env!("CARGO_MANIFEST_DIR");
+        let path = format!("{manifest_dir}/../../../params/paper_base.json");
+        let p = ParamsUniform::from_json_file(&path).expect("paper_base.json should load");
+        // seed 12345 -> content_seed 12345.0
+        assert_eq!(p.content_seed, 12345.0);
+        assert_eq!(p.paper_size_mm, [215.9, 279.4]);
+        assert_eq!(
+            (p.rule_ink_r, p.rule_ink_g, p.rule_ink_b),
+            (0.62, 0.76, 0.85)
+        );
+        assert_eq!(p.quality, 1.0);
+    }
+
+    #[test]
+    fn params_from_json_file_missing_returns_error() {
+        let result = ParamsUniform::from_json_file("params/does-not-exist.json");
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn dirty_region_tracker() {
         let mut tracker = DirtyRegionTracker::new();
         assert_eq!(tracker.dirty_region_count(), 0);
@@ -1789,8 +2062,8 @@ mod shader_validation {
             .collect();
         assert_eq!(
             group1_bindings.len(),
-            3,
-            "glyph fragment shader should have 3 bindings in group 1"
+            2,
+            "glyph fragment shader should have 2 bindings in group 1 (atlas texture + sampler)"
         );
     }
 }
@@ -2018,20 +2291,13 @@ mod gpu_init {
                     offset: 16,
                     shader_location: 2,
                 },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 32,
-                    shader_location: 3,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 36,
-                    shader_location: 4,
-                },
+                // shader_location 3 = inst_uv (vec4) reads uv_x..uv_h
+                // at offset 40. rotation (offset 32) and cluster_id
+                // (offset 36) are not vertex inputs and are skipped.
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
                     offset: 40,
-                    shader_location: 5,
+                    shader_location: 3,
                 },
             ],
         };
@@ -2280,6 +2546,7 @@ mod integration {
                     y_offset: 0.0,
                     x_pos: 31.75,
                     y_pos: 25.4,
+                    is_space: false,
                 }],
                 first_cluster: 0,
                 last_cluster_plus_one: 1,
@@ -2290,7 +2557,8 @@ mod integration {
         };
 
         // Paper 215.9 x 279.4 mm, font 24 pt.
-        let geometry = TextGeometry::from_layout(&layout, 215.9, 279.4, 24.0);
+        let geometry =
+            TextGeometry::from_layout(&layout, &GlyphAtlas::new(1024, 1024), 215.9, 279.4, 24.0);
 
         assert_eq!(geometry.total_lines, 1);
         assert_eq!(geometry.total_instances, 1);
@@ -2352,6 +2620,7 @@ mod integration {
                 y_offset: 0.0,
                 x_pos: 50.0,
                 y_pos: 50.0,
+                is_space: false,
             },
             noat_shaping::GlyphInstance {
                 glyph_id: 1,
@@ -2362,6 +2631,7 @@ mod integration {
                 y_offset: 0.0,
                 x_pos: 50.0,
                 y_pos: 50.0,
+                is_space: false,
             },
         ];
 
@@ -2381,7 +2651,8 @@ mod integration {
             current_page: 0,
         };
 
-        let geometry = TextGeometry::from_layout(&layout, 215.9, 279.4, 24.0);
+        let geometry =
+            TextGeometry::from_layout(&layout, &GlyphAtlas::new(1024, 1024), 215.9, 279.4, 24.0);
 
         assert_eq!(geometry.total_instances, 2);
 
@@ -2409,7 +2680,8 @@ mod integration {
             current_page: 0,
         };
 
-        let geometry = TextGeometry::from_layout(&layout, 215.9, 279.4, 24.0);
+        let geometry =
+            TextGeometry::from_layout(&layout, &GlyphAtlas::new(1024, 1024), 215.9, 279.4, 24.0);
 
         assert_eq!(geometry.total_lines, 0);
         assert_eq!(geometry.total_instances, 0);
@@ -2448,7 +2720,13 @@ mod integration {
             let layout_result = engine.layout(&lines, snapshot).unwrap();
 
             // TextGeometry.
-            let geometry = TextGeometry::from_layout(&layout_result, 215.9, 279.4, 24.0);
+            let geometry = TextGeometry::from_layout(
+                &layout_result,
+                &GlyphAtlas::new(1024, 1024),
+                215.9,
+                279.4,
+                24.0,
+            );
 
             assert!(geometry.total_instances > 0);
             assert_eq!(geometry.total_lines, layout_result.lines.len() as u32);

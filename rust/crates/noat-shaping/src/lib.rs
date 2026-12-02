@@ -85,6 +85,9 @@ pub struct GlyphInstance {
     pub y_offset: f32,
     pub x_pos: f32,
     pub y_pos: f32,
+    /// True if this glyph represents a space character (U+0020).
+    /// Used by the layout engine to prefer breaking at word boundaries.
+    pub is_space: bool,
 }
 
 /// Script identifier for itemization.
@@ -423,6 +426,8 @@ mod harfrust_backend {
                     y_offset: pos.y_offset as f32 / 64.0,
                     x_pos: pen_x,
                     y_pos: pen_y,
+                    // A space cluster begins with the ASCII space byte (0x20).
+                    is_space: utf8.as_bytes().get(hb_cluster as usize) == Some(&b' '),
                 });
                 pen_x += instances.last().unwrap().x_advance;
                 pen_y += instances.last().unwrap().y_advance;
@@ -482,6 +487,7 @@ impl ShapingBackend for IdentityBackend {
                 y_offset: 0.0,
                 x_pos,
                 y_pos: 0.0,
+                is_space: _cluster_text == " ",
             };
             instances.push(glyph);
             x_pos += font_size_pt * 0.6;
@@ -746,6 +752,7 @@ mod tests {
             y_offset: 0.0,
             x_pos: 0.0,
             y_pos: 0.0,
+            is_space: false,
         };
         assert_eq!(g.x_advance, 14.4);
     }
