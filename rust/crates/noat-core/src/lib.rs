@@ -643,4 +643,235 @@ mod tests {
             DocumentError::ClusterOutOfBounds { .. }
         );
     }
+
+    // ---- Stale snapshot / revision ordering regression tests ----
+
+    #[test]
+    fn stale_snapshot_rejected() {
+        // Revision must be strictly greater than current. A stale (lower or
+        // equal) revision cannot overwrite newer document state.
+        let mut doc = Document::new("hello".to_string()).unwrap();
+        assert_eq!(doc.revision(), 0);
+
+        // Apply a valid edit to revision 1.
+        doc.replace_selection("world").unwrap();
+        assert_eq!(doc.revision(), 1);
+        assert_eq!(doc.snapshot().text, "world");
+
+        // Stale revision 0 must be rejected.
+        let mut stale = DocumentSnapshot::new("stale".to_string()).unwrap();
+        stale.revision = 0;
+        assert!(doc.apply_snapshot(stale).is_err());
+        // State must be unchanged.
+        assert_eq!(doc.revision(), 1);
+        assert_eq!(doc.snapshot().text, "world");
+    }
+
+    #[test]
+    fn equal_revision_rejected() {
+        // Revision equal to current is rejected (must be strictly greater).
+        let mut doc = Document::new("hello".to_string()).unwrap();
+        assert_eq!(doc.revision(), 0);
+
+        let mut same = noat_core::DocumentSnapshot::new("same".to_string()).unwrap();
+        same.revision = 0;
+        assert!(doc.apply_snapshot(same).is_err());
+        assert_eq!(doc.revision(), 0);
+        assert_eq!(doc.snapshot().text, "hello");
+    }
+
+    #[test]
+    fn revision_monotonic_after_multiple_edits() {
+        let mut doc = Document::new("a".to_string()).unwrap();
+        assert_eq!(doc.revision(), 0);
+
+        doc.insert_text("b").unwrap();
+        assert_eq!(doc.revision(), 1);
+        assert_eq!(doc.snapshot().text, "ab");
+
+        doc.insert_text("c").unwrap();
+        assert_eq!(doc.revision(), 2);
+        assert_eq!(doc.snapshot().text, "abc");
+    }
+
+    // ---- Selection replacement regression tests ----
+
+    #[test]
+    fn selection_replacement_deletes_selected_range() {
+        let mut doc = Document::new("abcde".to_string()).unwrap();
+        doc.set_selection(Selection::new(1, 4).unwrap()).unwrap(); // "bcd"
+        doc.replace_selection("XY".to_string().as_str()).unwrap();
+        assert_eq!(doc.snapshot().text, "aXYe");
+        // Cursor sits after inserted text: cluster 1 + 2 inserted clusters = 3
+        assert_eq!(doc.cursor(), 3);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn caret_insertion_does_not_delete() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        doc.set_cursor(1).unwrap();
+        doc.insert_text("X".to_string().as_str()).unwrap();
+        assert_eq!(doc.snapshot().text, "aXb");
+        assert_eq!(doc.cursor(), 2); // cursor after inserted X
+        assert_eq!(doc.revision(), 1);
+    }
+
+    // ---- Backspace / forward delete regression tests ----
+
+    #[test]
+    fn backspace_deletes_cluster_before_cursor() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        doc.set_cursor(1).unwrap(); // cursor between a and b
+        doc.delete_backward().unwrap();
+        assert_eq!(doc.snapshot().text, "b");
+        assert_eq!(doc.cursor(), 0);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn forward_delete_deletes_cluster_at_cursor() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        doc.set_cursor(0).unwrap(); // cursor before a
+        doc.delete_forward().unwrap();
+        assert_eq!(doc.snapshot().text, "b");
+        assert_eq!(doc.cursor(), 0);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn forward_delete_with_selection_deletes_selection() {
+        let mut doc = Document::new("abcde".to_string()).unwrap();
+        doc.set_selection(Selection::new(1, 3).unwrap()).unwrap(); // "bc"
+        doc.delete_forward().unwrap();
+        assert_eq!(doc.snapshot().text, "ade");
+        assert_eq!(doc.cursor(), 1);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    // ---- Composition lifecycle regression tests ----
+
+    #[test]
+    fn commit_composition_clears_composing_region() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        doc.set_cursor(1).unwrap();
+        doc.begin_composition("X".to_string());
+        assert!(doc.has_composition());
+
+        let committed = doc.commit_composition().unwrap();
+        assert_eq!(committed, Some("X".to_string()));
+        assert!(!doc.has_composition());
+        assert_eq!(doc.snapshot().text, "aXb");
+        assert_eq!(doc.revision(), 2); // begin + commit
+    }
+
+    #[test]
+    fn cancel_composition_clears_composing_region() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        doc.begin_composition("X".to_string());
+        assert!(doc.has_composition());
+
+        doc.cancel_composition().unwrap();
+        assert!(!doc.has_composition());
+        assert_eq!(doc.snapshot().text, "ab"); // unchanged
+        // begin (0->1) + cancel (1->2)
+        assert_eq!(doc.revision(), 2);
+    }
+
+    #[test]
+    fn update_composition_replaces_text() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        doc.begin_composition("hello".to_string());      // rev 0->1
+        doc.update_composition("world".to_string());     // rev 1->2
+        assert_eq!(doc.composition().unwrap().text, "world");
+        assert_eq!(doc.revision(), 2);
+    }
+
+    #[test]
+    fn commit_composition_with_none_returns_none() {
+        let mut doc = Document::new("ab".to_string()).unwrap();
+        let result = doc.commit_composition().unwrap();
+        assert_eq!(result, None);
+        assert!(!doc.has_composition());
+    }
+
+    // ---- Myanmar / complex-script regression tests ----
+
+    #[test]
+    fn myanmar_consonant_with_asat_is_one_cluster() {
+        // က (U+101E) + ် (U+103A asat) = 1 grapheme cluster
+        let mut doc = Document::new("\u{101E}\u{103A}".to_string()).unwrap();
+        assert_eq!(doc.cluster_count(), 1);
+
+        doc.set_cursor(1).unwrap();
+        doc.delete_backward().unwrap();
+        // Backspace deletes the whole cluster (consonant + asat together)
+        assert_eq!(doc.snapshot().text, "");
+        assert_eq!(doc.cursor(), 0);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn myanmar_two_clusters_backspace_one() {
+        // က + ် + က = 2 clusters
+        let mut doc = Document::new("\u{101E}\u{103A}\u{101E}".to_string()).unwrap();
+        assert_eq!(doc.cluster_count(), 2);
+
+        doc.set_cursor(2).unwrap(); // cursor at end
+        doc.delete_backward().unwrap();
+        assert_eq!(doc.cluster_count(), 1);
+        assert_eq!(doc.cursor(), 1);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn supplementary_emoji_is_one_cluster() {
+        // U+1F600 (grinning face) = 1 grapheme cluster, 4 UTF-8 bytes, 2 UTF-16 units
+        let mut doc = Document::new("\u{1F600}".to_string()).unwrap();
+        assert_eq!(doc.cluster_count(), 1);
+
+        doc.set_cursor(1).unwrap();
+        doc.delete_backward().unwrap();
+        assert_eq!(doc.snapshot().text, "");
+        assert_eq!(doc.cursor(), 0);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn mixed_myanmar_latin_cluster_count() {
+        // က + space + a = 3 clusters (Myanmar consonant, space, Latin)
+        let mut doc = Document::new("\u{101E} a".to_string()).unwrap();
+        assert_eq!(doc.cluster_count(), 3);
+
+        doc.set_cursor(1).unwrap(); // cursor after Myanmar ka
+        doc.delete_backward().unwrap();
+        assert_eq!(doc.cluster_count(), 2);
+        assert_eq!(doc.snapshot().text, " a");
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn multiline_text_cluster_aware() {
+        let mut doc = Document::new("a\nb".to_string()).unwrap();
+        assert_eq!(doc.cluster_count(), 3); // a, \n, b
+
+        doc.set_cursor(1).unwrap(); // cursor after a, before \n
+        doc.delete_backward().unwrap();
+        assert_eq!(doc.snapshot().text, "\nb");
+        assert_eq!(doc.cursor(), 0);
+        assert_eq!(doc.revision(), 1);
+    }
+
+    #[test]
+    fn punctuation_and_emoji_clusters() {
+        let mut doc = Document::new("hi! \u{1F600}".to_string()).unwrap();
+        // h, i, !, space, emoji = 5 clusters
+        assert_eq!(doc.cluster_count(), 5);
+
+        doc.set_cursor(5).unwrap(); // cursor at end
+        doc.delete_backward().unwrap();
+        assert_eq!(doc.cluster_count(), 4);
+        assert_eq!(doc.snapshot().text, "hi! ");
+        assert_eq!(doc.revision(), 1);
+    }
 }

@@ -36,6 +36,9 @@ class PaperEditText @JvmOverloads constructor(
     /** Weak reference to the wrapper for external access if needed. */
     private var wrapperRef: java.lang.ref.WeakReference<PaperInputConnectionWrapper>? = null
 
+    /** Guards against duplicate TextWatcher registration across InputConnection recreations. */
+    private var textWatcherRegistered = false
+
     init {
         // Configure as multiline text editor
         inputType = android.text.InputType.TYPE_CLASS_TEXT or
@@ -79,8 +82,13 @@ class PaperEditText @JvmOverloads constructor(
         // Give wrapper access to our Editable
         wrapper!!.setEditable(text)
         
-        // Observe text changes directly as backup
-        addTextChangedListener(textWatcher)
+        // Observe text changes directly as backup. Register once to avoid
+        // duplicate snapshot publishing when onCreateInputConnection is
+        // called multiple times during the view lifecycle.
+        if (!textWatcherRegistered) {
+            addTextChangedListener(textWatcher)
+            textWatcherRegistered = true
+        }
         
         return wrapper!!
     }

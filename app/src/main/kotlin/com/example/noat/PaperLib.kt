@@ -47,7 +47,7 @@ class PaperLib {
     external fun paperTextPrepareAtlas(
         glyphIds: IntArray, ppem: Float, supersample: Int, fontName: String
     ): String
-    external fun paperTextSetAtlas(): Unit
+    external fun paperTextSetAtlas(): Boolean
     external fun paperTextUploadInstances(instances: FloatArray, count: Int): Unit
     external fun paperTextClearInstances(): Unit
 

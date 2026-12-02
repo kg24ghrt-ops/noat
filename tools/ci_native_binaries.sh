@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# tools/ci_native_binaries.sh - One-time build of prebuilt libpaper-engine.so
+# tools/ci_native_binaries.sh - Build the Rust cdylib (libnoat_android.so)
 # for Android ABIs. Produces jniLibs-ready binaries plus metadata.
+#
+# Kotlin loads "noat_android" via System.loadLibrary(), so the APK must
+# package libnoat_android.so (the Rust cdylib), NOT the legacy C++
+# libpaper-engine.so.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,20 +13,6 @@ cd "$REPO_ROOT"
 OUT_DIR="ci-out/native-binaries"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
-
-# Locate Android NDK.
-NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK:-}}}"
-if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-  echo "[ci_native_binaries] ERROR: ANDROID_NDK_ROOT not set" >&2
-  exit 1
-fi
-echo "[ci_native_binaries] NDK: $NDK"
-
-TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake"
-if [ ! -f "$TOOLCHAIN_FILE" ]; then
-  echo "[ci_native_binaries] ERROR: NDK toolchain file not found at $TOOLCHAIN_FILE" >&2
-  exit 1
-fi
 
 # Source commit for provenance.
 SOURCE_COMMIT="$(git rev-parse HEAD)"
@@ -70,57 +60,71 @@ REQUIRED_JNI_EXPORTS=(
 METADATA_FILE="$OUT_DIR/binaries-metadata.json"
 echo "{" > "$METADATA_FILE"
 echo "  \"source_commit\": \"$SOURCE_COMMIT\"," >> "$METADATA_FILE"
-echo "  \"ndk_version\": \"30.0.16248370\"," >> "$METADATA_FILE"
-echo "  \"cmake_version\": \"3.31.6\"," >> "$METADATA_FILE"
-echo "  \"build_type\": \"Release\"," >> "$METADATA_FILE"
+echo "  \"library\": \"noat_android\"," >> "$METADATA_FILE"
+echo "  \"engine\": \"rust\"," >> "$METADATA_FILE"
 echo "  \"binaries\": [" >> "$METADATA_FILE"
 
 # Build for each ABI.
 FIRST=true
-for ABI in arm64-v8a x86_64; do
-  echo "[ci_native_binaries] Building for $ABI"
+for TARGET_ABI in aarch64-linux-android x86_64-linux-android; do
+  case "$TARGET_ABI" in
+    aarch64-linux-android) ANDROID_ABI="arm64-v8a" ;;
+    x86_64-linux-android)  ANDROID_ABI="x86_64" ;;
+    *) ANDROID_ABI="$TARGET_ABI" ;;
+  esac
 
-  BUILD_DIR="$OUT_DIR/build-$ABI"
+  echo "[ci_native_binaries] Building libnoat_android.so for $ANDROID_ABI ($TARGET_ABI)"
+
+  BUILD_DIR="$OUT_DIR/build-$ANDROID_ABI"
   rm -rf "$BUILD_DIR"
   mkdir -p "$BUILD_DIR"
 
-  cmake -S app/src/main/cpp -B "$BUILD_DIR/build" \
-    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
-    -DANDROID_ABI="$ABI" \
-    -DANDROID_PLATFORM=android-31 \
-    -DANDROID_STL=c++_static \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
-    -DCMAKE_SHARED_LINKER_FLAGS_RELEASE="-s" \
-    -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
-    -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
-    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
-    2>&1 | tail -n 30
+  # Locate Android NDK.
+  NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-${ANDROID_NDK:-}}}"
+  if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+    echo "[ci_native_binaries] ERROR: ANDROID_NDK_ROOT not set" >&2
+    exit 1
+  fi
 
-  cmake --build "$BUILD_DIR/build" --config Release -j"$(nproc)"
+  AARCH64_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
+  X86_64_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android31-clang"
+  if [ "$TARGET_ABI" = "aarch64-linux-android" ]; then
+    LINKER="$AARCH64_LINKER"
+  else
+    LINKER="$X86_64_LINKER"
+  fi
+  if [ ! -f "$LINKER" ]; then
+    echo "[ci_native_binaries] ERROR: linker not found at $LINKER" >&2
+    exit 1
+  fi
 
-  SO_FILE="$BUILD_DIR/build/libpaper-engine.so"
+  export CARGO_TARGET_${TARGET_ABI//-/_}_LINKER="$LINKER"
+  # CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER / CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER
+
+  SO_FILE="rust/target/${TARGET_ABI}/release/libnoat_android.so"
+
+  cargo build --release --package noat-android --target "$TARGET_ABI" \
+    --manifest-path rust/Cargo.toml
+
   if [ ! -f "$SO_FILE" ]; then
-    echo "[ci_native_binaries] ERROR: libpaper-engine.so not found for $ABI" >&2
+    echo "[ci_native_binaries] ERROR: libnoat_android.so not found for $TARGET_ABI" >&2
     exit 1
   fi
 
   # Validate architecture.
-  echo "[ci_native_binaries] Validating $ABI binary:"
+  echo "[ci_native_binaries] Validating $ANDROID_ABI binary:"
   file "$SO_FILE"
+  case "$TARGET_ABI" in
+    aarch64-linux-android) file "$SO_FILE" | grep -q "aarch64" || { echo "ERROR: not an aarch64 ELF" >&2; exit 1; } ;;
+    x86_64-linux-android)  file "$SO_FILE" | grep -q "x86-64" || { echo "ERROR: not an x86-64 ELF" >&2; exit 1; } ;;
+  esac
 
-  # Strip debug symbols.
-  strip --strip-all "$SO_FILE" 2>/dev/null || true
-
-  # Validate JNI exports - check dynamic symbol table after stripping.
-  echo "[ci_native_binaries] Validating JNI exports for $ABI:"
+  # Validate JNI exports in the dynamic symbol table.
+  echo "[ci_native_binaries] Validating JNI exports for $ANDROID_ABI:"
   LLVM_NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
   DYN_SYMS="$("$LLVM_NM" --dynamic --defined-only "$SO_FILE" | grep "Java_com_example_noat_PaperLib_" || true)"
-
-  # Print all found JNI exports.
   echo "$DYN_SYMS" | sed 's/^/  /'
 
-  # Verify each required export exists in dynamic symbol table.
   MISSING=0
   for sym in "${REQUIRED_JNI_EXPORTS[@]}"; do
     if ! echo "$DYN_SYMS" | grep -q "^[0-9a-fA-F]* T $sym$"; then
@@ -129,19 +133,19 @@ for ABI in arm64-v8a x86_64; do
     fi
   done
   if [ "$MISSING" -ne 0 ]; then
-    echo "[ci_native_binaries] FAIL: One or more required JNI exports missing for $ABI" >&2
+    echo "[ci_native_binaries] FAIL: One or more required JNI exports missing for $ANDROID_ABI" >&2
     exit 1
   fi
-  echo "[ci_native_binaries] All required JNI exports verified for $ABI"
+  echo "[ci_native_binaries] All required JNI exports verified for $ANDROID_ABI"
 
   # Compute SHA-256.
   SHA256="$(sha256sum "$SO_FILE" | awk '{print $1}')"
-  echo "[ci_native_binaries] SHA-256 ($ABI): $SHA256"
+  echo "[ci_native_binaries] SHA-256 ($ANDROID_ABI): $SHA256"
 
-  # Copy to jniLibs structure.
-  JNI_DIR="$OUT_DIR/jniLibs/$ABI"
+  # Copy to jniLibs structure as libnoat_android.so (matching Kotlin loadLibrary).
+  JNI_DIR="$OUT_DIR/jniLibs/$ANDROID_ABI"
   mkdir -p "$JNI_DIR"
-  cp "$SO_FILE" "$JNI_DIR/libpaper-engine.so"
+  cp "$SO_FILE" "$JNI_DIR/libnoat_android.so"
 
   # Append metadata.
   if [ "$FIRST" = true ]; then
@@ -150,8 +154,9 @@ for ABI in arm64-v8a x86_64; do
     echo "," >> "$METADATA_FILE"
   fi
   echo "    {" >> "$METADATA_FILE"
-  echo "      \"abi\": \"$ABI\"," >> "$METADATA_FILE"
-  echo "      \"path\": \"jniLibs/$ABI/libpaper-engine.so\"," >> "$METADATA_FILE"
+  echo "      \"abi\": \"$ANDROID_ABI\"," >> "$METADATA_FILE"
+  echo "      \"target\": \"$TARGET_ABI\"," >> "$METADATA_FILE"
+  echo "      \"path\": \"jniLibs/$ANDROID_ABI/libnoat_android.so\"," >> "$METADATA_FILE"
   echo "      \"sha256\": \"$SHA256\"" >> "$METADATA_FILE"
   echo "    }" >> "$METADATA_FILE"
 done
@@ -159,5 +164,5 @@ done
 echo "  ]" >> "$METADATA_FILE"
 echo "}" >> "$METADATA_FILE"
 
-echo "[ci_native_binaries] Done. Binaries in $OUT_DIR/jniLibs/"
+echo "[ci_native_binaries] Done. Rust binaries in $OUT_DIR/jniLibs/"
 ls -laR "$OUT_DIR/jniLibs/"

@@ -183,14 +183,10 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 "#;
 
 /// Glyph fragment shader: SDF glyph rendering with color and feather.
-/// Glyph fragment shader: SDF glyph rendering with color and feather.
 ///
-/// Instance position/scale/color arrive as varyings from the vertex
-/// shader. The glyph instance storage buffer is declared to keep the
-/// bind group layout compatible with the renderer but is not indexed
-/// directly here (instance_count is zero until Phase C uploads glyphs).
-/// `@builtin(instance_index)` is a vertex-stage-only builtin, so the
-/// fragment shader cannot index instances by instance index.
+/// Instance position/scale/color/UVs arrive as varyings from the vertex
+/// shader. Per-glyph atlas UVs (`v_inst_uv`) select the correct atlas
+/// region for each glyph instead of sampling a fixed region.
 const GLYPH_FRAG_WGSL: &str = r#"
 struct GlyphInstance {
     pos_x: f32,
@@ -203,18 +199,18 @@ struct GlyphInstance {
     color_b: f32,
     color_a: f32,
     cluster_id: f32,
+    uv_x: f32,
+    uv_y: f32,
+    uv_w: f32,
+    uv_h: f32,
     _pad0: f32,
     _pad1: f32,
-    _pad2: f32,
 };
 
 @group(1) @binding(0)
-var<storage, read> instances: array<GlyphInstance>;
-
-@group(1) @binding(1)
 var glyph_atlas: texture_2d<f32>;
 
-@group(1) @binding(2)
+@group(1) @binding(1)
 var glyph_sampler: sampler;
 
 @fragment
@@ -223,16 +219,17 @@ fn fs_main(
     @location(0) v_color: vec4<f32>,
     @location(1) v_inst_pos: vec2<f32>,
     @location(2) v_inst_scale: vec2<f32>,
+    @location(3) v_inst_uv: vec4<f32>,
 ) -> @location(0) vec4<f32> {
     let local = vec2<f32>(
         (frag_pos.x - v_inst_pos.x) / v_inst_scale.x,
         (frag_pos.y - v_inst_pos.y) / v_inst_scale.y,
     );
 
-    // Sample SDF atlas
+    // Sample the per-glyph atlas region using the instance's atlas UVs.
     let atlas_uv = vec2<f32>(
-        local.x / 64.0 + 0.5,
-        local.y / 64.0 + 0.5,
+        v_inst_uv.x + (local.x + 0.5) * v_inst_uv.z,
+        v_inst_uv.y + (local.y + 0.5) * v_inst_uv.w,
     );
     let sdf = textureSample(glyph_atlas, glyph_sampler, atlas_uv).r;
 
@@ -264,10 +261,10 @@ fn vs_main(@builtin(vertex_index) vtx: u32) -> @builtin(position) vec4<f32> {
 
 /// Glyph vertex shader: one axis-aligned quad per instance.
 ///
-/// Instance data (position, scale, color) is read from the instance
-/// vertex buffer (step mode Instance). Per-vertex corners are generated
-/// from `@builtin(vertex_index)`. Position/scale are interpreted in
-/// clip-space units; the caller maps document mm to clip space.
+/// Instance data (position, scale, color, atlas UVs) is read from the
+/// instance vertex buffer (step mode Instance). Per-vertex corners are
+/// generated from `@builtin(vertex_index)`. Position/scale are interpreted
+/// in clip-space units; the caller maps document mm to clip space.
 ///
 /// Instance data is forwarded to the fragment shader as varyings so the
 /// SDF lookup does not rely on `@builtin(instance_index)` (which is a
@@ -278,6 +275,7 @@ struct GlyphVSOut {
     @location(0) v_color: vec4<f32>,
     @location(1) v_inst_pos: vec2<f32>,
     @location(2) v_inst_scale: vec2<f32>,
+    @location(3) v_inst_uv: vec4<f32>,
 };
 
 @vertex
@@ -285,6 +283,7 @@ fn vs_main(
     @location(0) inst_pos: vec2<f32>,
     @location(1) inst_scale: vec2<f32>,
     @location(2) inst_color: vec4<f32>,
+    @location(3) inst_uv: vec4<f32>,
     @builtin(vertex_index) vtx: u32,
 ) -> GlyphVSOut {
     let corners = array<vec2<f32>, 6>(
@@ -301,6 +300,7 @@ fn vs_main(
     out.v_color = inst_color;
     out.v_inst_pos = inst_pos;
     out.v_inst_scale = inst_scale;
+    out.v_inst_uv = inst_uv;
     return out;
 }
 "#;
@@ -488,19 +488,23 @@ impl Default for ParamsUniform {
 /// All fields are f32 and the struct is `#[repr(C)]` for safe `bytemuck`
 /// casting to GPU instance buffer.
 ///
-/// Field order (12 fields, 48 bytes):
-///   0: pos_x   - glyph X position in pixels
-///   1: pos_y   - glyph Y position in pixels
-///   2: scale_x - glyph X scale
-///   3: scale_y - glyph Y scale
+/// Field order (16 fields, 64 bytes):
+///   0: pos_x   - glyph X position in clip space
+///   1: pos_y   - glyph Y position in clip space
+///   2: scale_x - glyph X scale in clip space
+///   3: scale_y - glyph Y scale in clip space
 ///   4: color_r - color R (0..1)
 ///   5: color_g - color G (0..1)
 ///   6: color_b - color B (0..1)
 ///   7: color_a - color A (0..1)
 ///   8: rotation - rotation angle (radians)
 ///   9: cluster_id - grapheme cluster ID
-///   10: pad0   - padding
-///   11: pad1   - padding
+///   10: uv_x    - atlas UV rect left (0..1)
+///   11: uv_y    - atlas UV rect top (0..1)
+///   12: uv_w    - atlas UV rect width (0..1)
+///   13: uv_h    - atlas UV rect height (0..1)
+///   14: pad0    - padding
+///   15: pad1    - padding
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SdfGlyphInstance {
@@ -514,8 +518,38 @@ pub struct SdfGlyphInstance {
     pub color_a: f32,
     pub rotation: f32,
     pub cluster_id: f32,
+    pub uv_x: f32,
+    pub uv_y: f32,
+    pub uv_w: f32,
+    pub uv_h: f32,
     pub pad0: f32,
     pub pad1: f32,
+}
+
+impl SdfGlyphInstance {
+    /// Size in bytes (64).
+    pub const SIZE: usize = std::mem::size_of::<Self>();
+
+    /// Compile-time layout check matching the WGSL vertex attribute layout.
+    const _LAYOUT_CHECK: () = {
+        assert!(std::mem::size_of::<SdfGlyphInstance>() == 64);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pos_x) == 0);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pos_y) == 4);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, scale_x) == 8);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, scale_y) == 12);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_r) == 16);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_g) == 20);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_b) == 24);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, color_a) == 28);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, rotation) == 32);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, cluster_id) == 36);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_x) == 40);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_y) == 44);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_w) == 48);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_h) == 52);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pad0) == 56);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pad1) == 60);
+    };
 }
 
 // ===========================================================================
@@ -736,6 +770,10 @@ impl TextGeometry {
                         color_b: 0.0,
                         color_a: 1.0,
                         cluster_id: g.cluster_id as f32,
+                        uv_x: 0.0,
+                        uv_y: 0.0,
+                        uv_w: 1.0,
+                        uv_h: 1.0,
                         pad0: 0.0,
                         pad1: 0.0,
                     }
@@ -1000,16 +1038,6 @@ impl RenderResources {
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
                         visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::D2,
@@ -1018,7 +1046,7 @@ impl RenderResources {
                         count: None,
                     },
                     wgpu::BindGroupLayoutEntry {
-                        binding: 2,
+                        binding: 1,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
@@ -1098,6 +1126,16 @@ impl RenderResources {
                             offset: 32,
                             shader_location: 3,
                         },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32,
+                            offset: 36,
+                            shader_location: 4,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 40,
+                            shader_location: 5,
+                        },
                     ],
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1135,14 +1173,10 @@ impl RenderResources {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: instance_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
                     resource: wgpu::BindingResource::TextureView(&atlas_texture_view),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
+                    binding: 1,
                     resource: wgpu::BindingResource::Sampler(&atlas_sampler),
                 },
             ],
@@ -1520,6 +1554,26 @@ impl Renderer {
         resources.atlas_texture_view = view;
         resources.atlas_sampler = sampler;
 
+        // Recreate the glyph bind group so it references the new texture
+        // view and sampler (the old bind group would otherwise keep pointing
+        // at the previous texture).
+        resources.glyph_bind_group = resources.device.create_bind_group(
+            &wgpu::BindGroupDescriptor {
+                label: Some("glyph-bind-group"),
+                layout: &resources.glyph_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&resources.atlas_texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
+                    },
+                ],
+            },
+        );
+
         Ok(())
     }
 
@@ -1892,16 +1946,6 @@ mod gpu_init {
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -1910,7 +1954,7 @@ mod gpu_init {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 2,
+                    binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -1978,6 +2022,16 @@ mod gpu_init {
                     format: wgpu::VertexFormat::Float32,
                     offset: 32,
                     shader_location: 3,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 36,
+                    shader_location: 4,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 40,
+                    shader_location: 5,
                 },
             ],
         };

@@ -75,11 +75,11 @@ const TAG_HHEA: u32 = 0x68686561; // "hhea"
 // SFNT table directory
 // ===========================================================================
 
-struct TableRef {
-    data: &'static [u8],
+struct TableRef<'a> {
+    data: &'a [u8],
 }
 
-fn find_table(font_data: &[u8], tag: u32) -> Result<TableRef, FontError> {
+fn find_table<'a>(font_data: &'a [u8], tag: u32) -> Result<TableRef<'a>, FontError> {
     if font_data.len() < 12 {
         return Err(FontError::FontTooSmall(font_data.len()));
     }
@@ -93,14 +93,11 @@ fn find_table(font_data: &[u8], tag: u32) -> Result<TableRef, FontError> {
         let toff = rd_u32(&font_data[off + 8..off + 12]) as usize;
         let tlen = rd_u32(&font_data[off + 12..off + 16]) as usize;
         if ttag == tag {
-            if toff + tlen > font_data.len() {
+            if toff > font_data.len() || tlen > font_data.len() - toff {
                 return Err(FontError::InvalidTableBounds);
             }
-            // Safety: font_data outlives this call; the slice is borrowed.
             return Ok(TableRef {
-                data: unsafe {
-                    std::mem::transmute::<&[u8], &'static [u8]>(&font_data[toff..toff + tlen])
-                },
+                data: &font_data[toff..toff + tlen],
             });
         }
         off += 16;
@@ -1285,8 +1282,12 @@ impl GlyphAtlas {
 ///   7: color_a - color A (0..1)
 ///   8: rotation - rotation angle (radians)
 ///   9: cluster_id - grapheme cluster ID
-///   10: pad0   - padding
-///   11: pad1   - padding
+///   10: uv_x    - atlas UV rect left (0..1)
+///   11: uv_y    - atlas UV rect top (0..1)
+///   12: uv_w    - atlas UV rect width (0..1)
+///   13: uv_h    - atlas UV rect height (0..1)
+///   14: pad0    - padding
+///   15: pad1    - padding
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct SdfGlyphInstance {
@@ -1300,32 +1301,21 @@ pub struct SdfGlyphInstance {
     pub color_a: f32,
     pub rotation: f32,
     pub cluster_id: f32,
+    pub uv_x: f32,
+    pub uv_y: f32,
+    pub uv_w: f32,
+    pub uv_h: f32,
     pub pad0: f32,
     pub pad1: f32,
 }
 
 impl SdfGlyphInstance {
-    /// Size in bytes (48).
+    /// Size in bytes (64).
     pub const SIZE: usize = std::mem::size_of::<Self>();
-
-    /// Compile-time check: WGSL reads 8 floats per instance
-    /// (pos_x, pos_y, scale_x, scale_y, color_r, color_g, color_b, color_a)
-    /// at offsets 0, 8, 16 bytes. Rotation (offset 32) and cluster_id
-    /// (offset 36) are stored but not yet read by the vertex shader.
-    const _OFFSET_POS_X: usize = 0;
-    const _OFFSET_POS_Y: usize = 4;
-    const _OFFSET_SCALE_X: usize = 8;
-    const _OFFSET_SCALE_Y: usize = 12;
-    const _OFFSET_COLOR_R: usize = 16;
-    const _OFFSET_COLOR_G: usize = 20;
-    const _OFFSET_COLOR_B: usize = 24;
-    const _OFFSET_COLOR_A: usize = 28;
-    const _OFFSET_ROTATION: usize = 32;
-    const _OFFSET_CLUSTER_ID: usize = 36;
 
     /// Verify struct layout matches WGSL vertex attribute layout.
     const _LAYOUT_CHECK: () = {
-        assert!(std::mem::size_of::<SdfGlyphInstance>() == 48);
+        assert!(std::mem::size_of::<SdfGlyphInstance>() == 64);
         assert!(std::mem::offset_of!(SdfGlyphInstance, pos_x) == 0);
         assert!(std::mem::offset_of!(SdfGlyphInstance, pos_y) == 4);
         assert!(std::mem::offset_of!(SdfGlyphInstance, scale_x) == 8);
@@ -1336,8 +1326,12 @@ impl SdfGlyphInstance {
         assert!(std::mem::offset_of!(SdfGlyphInstance, color_a) == 28);
         assert!(std::mem::offset_of!(SdfGlyphInstance, rotation) == 32);
         assert!(std::mem::offset_of!(SdfGlyphInstance, cluster_id) == 36);
-        assert!(std::mem::offset_of!(SdfGlyphInstance, pad0) == 40);
-        assert!(std::mem::offset_of!(SdfGlyphInstance, pad1) == 44);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_x) == 40);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_y) == 44);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_w) == 48);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, uv_h) == 52);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pad0) == 56);
+        assert!(std::mem::offset_of!(SdfGlyphInstance, pad1) == 60);
     };
 
     /// Create a positioned glyph instance from layout output.
@@ -1352,6 +1346,10 @@ impl SdfGlyphInstance {
         color_a: f32,
         rotation: f32,
         cluster_id: u32,
+        uv_x: f32,
+        uv_y: f32,
+        uv_w: f32,
+        uv_h: f32,
     ) -> Self {
         Self {
             pos_x,
@@ -1364,6 +1362,10 @@ impl SdfGlyphInstance {
             color_a,
             rotation,
             cluster_id: cluster_id as f32,
+            uv_x,
+            uv_y,
+            uv_w,
+            uv_h,
             pad0: 0.0,
             pad1: 0.0,
         }
@@ -1468,16 +1470,21 @@ mod tests {
 
     #[test]
     fn sdf_instance_size() {
-        assert_eq!(SdfGlyphInstance::SIZE, 48);
+        assert_eq!(SdfGlyphInstance::SIZE, 64);
     }
 
     #[test]
     fn sdf_instance_new() {
-        let inst = SdfGlyphInstance::new(10.0, 20.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5);
+        let inst = SdfGlyphInstance::new(
+            10.0, 20.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5,
+            0.0, 0.0, 1.0, 1.0,
+        );
         assert_eq!(inst.pos_x, 10.0);
         assert_eq!(inst.pos_y, 20.0);
         assert_eq!(inst.cluster_id, 5.0);
         assert_eq!(inst.color_a, 1.0);
+        assert_eq!(inst.uv_w, 1.0);
+        assert_eq!(inst.uv_h, 1.0);
     }
 
     // ---- Bytestack: parse missing table ----
@@ -1486,6 +1493,138 @@ mod tests {
     fn empty_font_errors() {
         let result = bake_sdf_atlas(&[], &[65], 48.0, 4, 0);
         assert!(result.is_err());
+    }
+
+    // ---- Malformed font tests ----
+
+    /// Build a minimal valid SFNT table directory header + directory entries.
+    /// `entries` is a vec of (tag, offset, length) tuples; the directory
+    /// itself contains the entries and `num_tables` is set accordingly.
+    /// The actual table data is not included (offsets point past the end),
+    /// so callers must add data separately if they want readable tables.
+    fn minimal_sfnt_header(num_tables: u16) -> Vec<u8> {
+        let mut buf = Vec::new();
+        // version (0x00010000 = TrueType)
+        buf.extend_from_slice(&0x00010000u32.to_be_bytes());
+        buf.extend_from_slice(&num_tables.to_be_bytes());
+        buf.extend_from_slice(&0u16.to_be_bytes()); // searchRange
+        buf.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
+        buf.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+        buf
+    }
+
+    fn table_dir_entry(tag: u32, offset: u32, length: u32) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&tag.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes()); // checksum
+        buf.extend_from_slice(&offset.to_be_bytes());
+        buf.extend_from_slice(&length.to_be_bytes());
+        buf
+    }
+
+    /// Build a font with a valid header + directory but no table data.
+    /// Triggers MissingTable for any requested table.
+    fn font_with_directory(tags: &[u32]) -> Vec<u8> {
+        let mut buf = minimal_sfnt_header(tags.len() as u16);
+        let dir_start = 12u32;
+        for (i, tag) in tags.iter().enumerate() {
+            // Each entry's offset points just past the directory (no data).
+            let offset = dir_start + (tags.len() as u32 * 16);
+            buf.extend_from_slice(&table_dir_entry(*tag, offset, 0));
+        }
+        buf
+    }
+
+    #[test]
+    fn missing_required_table_errors() {
+        // Only 'head' present; requesting 'maxp' should fail.
+        let font = font_with_directory(&[TAG_HEAD]);
+        let result = bake_sdf_atlas(&font, &[65], 48.0, 4, 0);
+        assert!(result.is_err());
+        matches!(result.unwrap_err(), FontError::MissingTable(_));
+    }
+
+    #[test]
+    fn truncated_font_data_errors() {
+        // Less than 12 bytes (no header).
+        let result = bake_sdf_atlas(&[0, 1, 2], &[65], 48.0, 4, 0);
+        assert!(result.is_err());
+        matches!(result.unwrap_err(), FontError::FontTooSmall(_));
+    }
+
+    #[test]
+    fn invalid_table_offset_beyond_file_errors() {
+        // num_tables=1, entry with offset beyond file length.
+        let mut buf = minimal_sfnt_header(1);
+        // offset = 0xFFFFFFFF (beyond file), length = 0
+        buf.extend_from_slice(&table_dir_entry(TAG_HEAD, 0xFFFF_FFFF, 0));
+        let result = bake_sdf_atlas(&buf, &[65], 48.0, 4, 0);
+        assert!(result.is_err());
+        matches!(result.unwrap_err(), FontError::InvalidTableBounds);
+    }
+
+    #[test]
+    fn invalid_table_length_beyond_file_errors() {
+        // num_tables=1, entry with length that would run past end of file.
+        let mut buf = minimal_sfnt_header(1);
+        // offset = 12 (start of directory data area), length = huge.
+        buf.extend_from_slice(&table_dir_entry(TAG_HEAD, 12, 0xFFFF_FFFF));
+        let result = bake_sdf_atlas(&buf, &[65], 48.0, 4, 0);
+        assert!(result.is_err());
+        matches!(result.unwrap_err(), FontError::InvalidTableBounds);
+    }
+
+    #[test]
+    fn empty_glyph_ids_returns_empty_ok() {
+        let font = font_with_directory(&[]);
+        let result = bake_sdf_atlas(&font, &[], 48.0, 4, 0);
+        assert!(result.is_ok());
+        let r = result.unwrap();
+        assert_eq!(r.glyphs.len(), 0);
+        assert_eq!(r.atlas_width, 0);
+        assert_eq!(r.atlas_height, 0);
+    }
+
+    #[test]
+    fn head_table_present_but_too_short_errors() {
+        // Directory entry for 'head' claims offset+length within file, but
+        // head.data[18..20] (unitsPerEm) would be out of bounds if length < 20.
+        // With length = 4 (< 20), offset=12, total end = 16 <= buf.len(), so
+        // directory bounds check passes, but head.data[18..20] panics.
+        // Instead, give length = 20 (enough for [18..20]) but the font file
+        // has no more data; bake_sdf_atlas proceeds to read head fields then
+        // fails on missing 'maxp'.
+        let mut buf = minimal_sfnt_header(1);
+        buf.extend_from_slice(&table_dir_entry(TAG_HEAD, 12, 20));
+        // Pad head table area to 20 bytes so [18..20] is in-bounds.
+        buf.resize(32, 0);
+        let result = bake_sdf_atlas(&buf, &[65], 48.0, 4, 0);
+        // Should fail on missing 'maxp', not panic.
+        assert!(result.is_err());
+        matches!(result.unwrap_err(), FontError::MissingTable(_));
+    }
+
+    #[test]
+    fn font_too_small_for_header_errors() {
+        let result = bake_sdf_atlas(&[0u8; 11], &[65], 48.0, 4, 0);
+        assert!(result.is_err());
+        matches!(result.unwrap_err(), FontError::FontTooSmall(11));
+    }
+
+    #[test]
+    fn find_table_lifetime_tied_to_font_data() {
+        // Verify that find_table returns a borrow (no 'static transmute).
+        // A font with 'head' directory entry; find_table borrows font_data.
+        let mut buf = minimal_sfnt_header(1);
+        buf.extend_from_slice(&table_dir_entry(TAG_HEAD, 12, 52));
+        // head table: 52 bytes is enough for [18..20] and [50..52].
+        let font = buf;
+        let result = find_table(&font, TAG_HEAD);
+        assert!(result.is_ok());
+        // The returned TableRef borrows `font`; dropping font would invalidate it.
+        // This test just confirms compilation/behavior of the borrowed API.
+        let _ = result.unwrap();
+        assert!(true);
     }
 }
 

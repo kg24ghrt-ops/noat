@@ -69,8 +69,27 @@ unsafe impl Sync for NativeWindow {}
 /// functions operate on this single shared instance.
 static RENDER_STATE: Lazy<Mutex<Option<NativeRenderState>>> = Lazy::new(|| Mutex::new(None));
 
+/// Android AAssetManager configured by Kotlin via `paperSetAssetManager`.
+///
+/// Stored independently of the render state so it survives renderer
+/// initialization, surface recreation, and shutdown. Kotlin may call
+/// `paperSetAssetManager` before the renderer exists; the stored manager
+/// is picked up by `init_renderer`/`init_document` when native state is
+/// created.
+///
+/// The pointer is obtained via `AAssetManager_fromJava` and remains valid
+/// for the lifetime of the Java `AssetManager` object (the Activity's
+/// `assets`, which lives for the app process lifetime). We do NOT retain
+/// the Java jobject itself, only the converted native pointer.
+static ASSET_MANAGER: Lazy<Mutex<Option<AssetManagerPtr>>> =
+    Lazy::new(|| Mutex::new(None));
+
 /// Android AAssetManager pointer wrapped to be Send + Sync.
-pub struct AssetManagerPtr(*mut ndk::AAssetManager);
+///
+/// Stored as a raw `*mut c_void` so the type is usable on host CI runners
+/// without the Android NDK. On Android this points to an `AAssetManager`
+/// obtained via `AAssetManager_fromJava()`.
+pub struct AssetManagerPtr(*mut std::ffi::c_void);
 
 unsafe impl Send for AssetManagerPtr {}
 unsafe impl Sync for AssetManagerPtr {}
@@ -216,16 +235,17 @@ unsafe fn window_dimensions(window: *mut ndk::ANativeWindow) -> (u32, u32) {
 /// Returns the raw font bytes, or None if the asset cannot be opened.
 #[cfg(target_os = "android")]
 unsafe fn load_font_asset(
-    asset_manager: *mut ndk::AAssetManager,
+    asset_manager: *mut std::ffi::c_void,
     font_name: &str,
 ) -> Option<Vec<u8>> {
-    if asset_manager.is_null() {
+    let am = asset_manager as *mut ndk::AAssetManager;
+    if am.is_null() {
         return None;
     }
     let font_name_c = std::ffi::CString::new(font_name).ok()?;
     let asset = unsafe {
         ndk::AAssetManager_open(
-            asset_manager,
+            am,
             font_name_c.as_ptr(),
             ndk::AASSET_MODE_BUFFER as i32,
         )
@@ -394,12 +414,19 @@ pub unsafe fn init_renderer(
     // Initialize a default document if none exists.
     let doc = existing_doc.unwrap_or(Document::default());
 
+    // Pick up any AssetManager previously configured via paperSetAssetManager,
+    // so Kotlin can call it before the renderer exists.
+    let configured_asset_manager = {
+        let am_guard = ASSET_MANAGER.lock().ok();
+        am_guard.and_then(|g| g.as_ref().map(|p| AssetManagerPtr(p.0)))
+    };
+
     *state = Some(NativeRenderState {
         renderer: Some(renderer),
         document: Some(doc),
         window: Some(NativeWindow(window)),
         instances: Vec::new(),
-        asset_manager: None,
+        asset_manager: configured_asset_manager,
         atlas_texture: None,
         atlas_view: None,
         atlas_sampler: None,
@@ -422,12 +449,17 @@ pub fn init_document(text: Option<String>) -> Result<(), AndroidError> {
     if state.is_some() {
         state.as_mut().unwrap().document = Some(doc);
     } else {
+        // Pick up any AssetManager previously configured via paperSetAssetManager.
+        let configured_asset_manager = {
+            let am_guard = ASSET_MANAGER.lock().ok();
+            am_guard.and_then(|g| g.as_ref().map(|p| AssetManagerPtr(p.0)))
+        };
         *state = Some(NativeRenderState {
             renderer: None,
             document: Some(doc),
             window: None,
             instances: Vec::new(),
-            asset_manager: None,
+            asset_manager: configured_asset_manager,
             atlas_texture: None,
             atlas_view: None,
             atlas_sampler: None,
@@ -928,28 +960,67 @@ unsafe fn jni_string_to_rust(
 ///
 /// Kotlin: `external fun paperSetAssetManager(assetManager: AssetManager): Unit`
 ///
-/// Stores the AAssetManager pointer for font asset loading.
+/// Converts the Java AssetManager jobject to a native AAssetManager pointer
+/// via the Android NDK `AAssetManager_fromJava()` function. A direct cast of
+/// the jobject is incorrect.
+///
+/// The AssetManager is stored in a persistent static so it is not silently
+/// discarded when Kotlin calls this before the renderer/native state exists.
+/// Native initialization (`init_renderer`/`init_document`) picks up the
+/// previously configured AssetManager.
+#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperSetAssetManager(
-    _env: *mut jni::sys::JNIEnv,
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     asset_manager: jni::sys::jobject,
 ) {
     if asset_manager.is_null() {
+        // Clear any previously set manager.
+        if let Ok(mut guard) = ASSET_MANAGER.lock() {
+            *guard = None;
+        }
+        if let Ok(mut state) = lock_state() {
+            if let Some(s) = state.as_mut() {
+                s.asset_manager = None;
+            }
+        }
         return;
     }
-    // AAssetManager is just a jobject in JNI, so we can cast directly.
-    let am = asset_manager as *mut ndk::AAssetManager;
-    // Store the raw pointer in global render state for font loading.
-    let mut state = match lock_state() {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    let state_mut = match state.as_mut() {
-        Some(s) => s,
-        None => return,
-    };
-    state_mut.asset_manager = Some(AssetManagerPtr(am));
+
+    // Convert the Java AssetManager jobject to a native AAssetManager pointer
+    // via the Android NDK AAssetManager_fromJava() function.
+    let am = unsafe { ndk::AAssetManager_fromJava(env, asset_manager) };
+    if am.is_null() {
+        return;
+    }
+
+    // Store in the persistent static so it survives renderer init/recreation.
+    if let Ok(mut guard) = ASSET_MANAGER.lock() {
+        *guard = Some(AssetManagerPtr(am as *mut std::ffi::c_void));
+    }
+
+    // Also populate render state if it already exists.
+    if let Ok(mut state) = lock_state() {
+        if let Some(s) = state.as_mut() {
+            s.asset_manager = Some(AssetManagerPtr(am as *mut std::ffi::c_void));
+        }
+    }
+}
+
+/// Host-side stub for `paperSetAssetManager`. The Android NDK is unavailable
+/// off-device, so this is a no-op that keeps the JNI symbol present for
+/// host compilation without retaining any native pointer.
+#[cfg(not(target_os = "android"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_example_noat_PaperLib_paperSetAssetManager(
+    _env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+    _asset_manager: jni::sys::jobject,
+) {
+    // No-op on host: cannot convert a Java AssetManager without the NDK.
+    // The real implementation lives in the #[cfg(target_os = "android")]
+    // variant above.
 }
 
 /// JNI: paperSetQuality - set rendering quality.
@@ -1034,10 +1105,10 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperSetSize(
 ///
 /// Instances are stored and uploaded on the next render_frame() call.
 ///
-/// The float array must contain exactly `count * 12` elements, matching
+/// The float array must contain exactly `count * 16` elements, matching
 /// the `SdfGlyphInstance` layout:
 ///   [pos_x, pos_y, scale_x, scale_y, color_r, color_g, color_b, color_a,
-///    rotation, cluster_id, pad0, pad1] per instance.
+///    rotation, cluster_id, uv_x, uv_y, uv_w, uv_h, pad0, pad1] per instance.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_example_noat_PaperLib_paperTextUploadInstances(
     env: *mut jni::sys::JNIEnv,
@@ -1045,7 +1116,7 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextUploadInstances(
     instances: jni::sys::jfloatArray,
     count: jni::sys::jint,
 ) {
-    const STRIDE: usize = 12; // floats per SdfGlyphInstance
+    const STRIDE: usize = 16; // floats per SdfGlyphInstance
 
     if instances.is_null() {
         return;
@@ -1109,8 +1180,12 @@ pub extern "system" fn Java_com_example_noat_PaperLib_paperTextUploadInstances(
             color_a: c[7],
             rotation: c[8],
             cluster_id: c[9],
-            pad0: c[10],
-            pad1: c[11],
+            uv_x: c[10],
+            uv_y: c[11],
+            uv_w: c[12],
+            uv_h: c[13],
+            pad0: c[14],
+            pad1: c[15],
         })
         .collect();
     upload_instances(&instances);
@@ -1753,6 +1828,10 @@ mod tests {
             color_b: 0.0,
             color_a: 1.0,
             cluster_id: 5.0,
+            uv_x: 0.0,
+            uv_y: 0.0,
+            uv_w: 1.0,
+            uv_h: 1.0,
             pad0: 0.0,
             pad1: 0.0,
         };

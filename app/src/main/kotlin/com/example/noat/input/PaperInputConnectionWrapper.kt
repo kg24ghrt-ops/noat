@@ -43,16 +43,16 @@ class PaperInputConnectionWrapper(
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val result = super.commitText(text, newCursorPosition)
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
+        if (result) {
+            editable?.let { publisher.onTextChanged(it) }
         }
         return result
     }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val result = super.setComposingText(text, newCursorPosition)
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
+        if (result) {
+            editable?.let { publisher.onTextChanged(it) }
         }
         return result
     }
@@ -61,9 +61,7 @@ class PaperInputConnectionWrapper(
         val result = super.setComposingRegion(start, end)
         if (result) {
             publisher.setComposingRegion(start, end)
-            if (editable != null) {
-                publisher.onTextChanged(editable!!)
-            }
+            editable?.let { publisher.onTextChanged(it) }
         }
         return result
     }
@@ -72,33 +70,31 @@ class PaperInputConnectionWrapper(
         val result = super.finishComposingText()
         if (result) {
             publisher.clearComposingRegion()
-            if (editable != null) {
-                publisher.onTextChanged(editable!!)
-            }
+            editable?.let { publisher.onTextChanged(it) }
         }
         return result
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
         val result = super.deleteSurroundingText(beforeLength, afterLength)
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
+        if (result) {
+            editable?.let { publisher.onTextChanged(it) }
         }
         return result
     }
 
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
         val result = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
-        if (result && editable != null) {
-            publisher.onTextChanged(editable!!)
+        if (result) {
+            editable?.let { publisher.onTextChanged(it) }
         }
         return result
     }
 
     override fun setSelection(start: Int, end: Int): Boolean {
         val result = super.setSelection(start, end)
-        if (result && editable != null) {
-            publisher.onSelectionChanged(editable!!, start, end)
+        if (result) {
+            editable?.let { publisher.onSelectionChanged(it, start, end) }
         }
         return result
     }
@@ -113,8 +109,8 @@ class PaperInputConnectionWrapper(
 
     override fun endBatchEdit(): Boolean {
         val result = super.endBatchEdit()
-        if (result && editable != null) {
-            publisher.onEndBatchEdit(editable!!)
+        if (result) {
+            editable?.let { publisher.onEndBatchEdit(it) }
         }
         return result
     }

@@ -24,6 +24,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -246,27 +249,37 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun parseShapedRun(json: String) {
-        val gcMatch = kotlin.text.Regex("""\"glyph_count\":(\d+)""").find(json)
-        shapedGlyphCount = if (gcMatch != null) gcMatch.groupValues[1].toInt() else 0
-        val ccMatch = kotlin.text.Regex("""\"cluster_count\":(\d+)""").find(json)
-        shapedClusterCount = if (ccMatch != null) ccMatch.groupValues[1].toInt() else 0
+        try {
+            val obj = JSONObject(json)
+            shapedClusterCount = obj.optInt("cluster_count", 0)
 
-        shapedGlyphIds = IntArray(shapedGlyphCount)
-        shapedXPos = FloatArray(shapedGlyphCount)
-        shapedYPos = FloatArray(shapedGlyphCount)
-        shapedXAdvance = FloatArray(shapedGlyphCount)
-        shapedClusterIds = IntArray(shapedGlyphCount)
+            val glyphs = obj.optJSONArray("glyphs")
+            val count = if (glyphs != null) glyphs.length() else 0
+            shapedGlyphCount = count
 
-        val instanceRegex = kotlin.text.Regex("""\{"gid":(\d+),"x":([-\d.]+),"y":([-\d.]+),"xa":([-\d.]+),"ya":([-\d.]+),"xo":([-\d.]+),"yo":([-\d.]+),"cluster":(\d+)\}""")
-        var idx = 0
-        for (match in instanceRegex.findAll(json)) {
-            if (idx >= shapedGlyphCount) break
-            shapedGlyphIds[idx] = match.groupValues[1].toInt()
-            shapedXPos[idx] = match.groupValues[2].toFloat()
-            shapedYPos[idx] = match.groupValues[3].toFloat()
-            shapedXAdvance[idx] = match.groupValues[4].toFloat()
-            shapedClusterIds[idx] = match.groupValues[8].toInt()
-            idx++
+            shapedGlyphIds = IntArray(count)
+            shapedXPos = FloatArray(count)
+            shapedYPos = FloatArray(count)
+            shapedXAdvance = FloatArray(count)
+            shapedClusterIds = IntArray(count)
+
+            for (i in 0 until count) {
+                val g = glyphs.getJSONObject(i)
+                shapedGlyphIds[i] = g.optInt("glyph_id", 0)
+                shapedXPos[i] = g.optDouble("x_pos", 0.0).toFloat()
+                shapedYPos[i] = g.optDouble("y_pos", 0.0).toFloat()
+                shapedXAdvance[i] = g.optDouble("x_advance", 0.0).toFloat()
+                shapedClusterIds[i] = g.optInt("cluster_id", 0)
+            }
+        } catch (e: Exception) {
+            Log.e("NOAT/IME", "Failed to parse shaped run JSON", e)
+            shapedGlyphCount = 0
+            shapedClusterCount = 0
+            shapedGlyphIds = IntArray(0)
+            shapedXPos = FloatArray(0)
+            shapedYPos = FloatArray(0)
+            shapedXAdvance = FloatArray(0)
+            shapedClusterIds = IntArray(0)
         }
     }
 
@@ -276,22 +289,32 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     )
 
     private fun parseAtlasMeta(json: String) {
-        val wMatch = kotlin.text.Regex("""\"width\":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val hMatch = kotlin.text.Regex("""\"height\":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        atlasWidth = wMatch
-        atlasHeight = hMatch
-        atlasGlyphs = mutableListOf()
-        val glyphRegex = kotlin.text.Regex("""\{"gid":(\d+),"x":(\d+),"y":(\d+),"w":(\d+),"h":(\d+),"advance_x":([-\d.]+),"bearing_x":([-\d.]+)\}""")
-        for (match in glyphRegex.findAll(json)) {
-            atlasGlyphs = atlasGlyphs + AtlasGlyphEntry(
-                match.groupValues[1].toInt(),
-                match.groupValues[2].toInt(),
-                match.groupValues[3].toInt(),
-                match.groupValues[4].toInt(),
-                match.groupValues[5].toInt(),
-                match.groupValues[6].toFloat(),
-                match.groupValues[7].toFloat()
-            )
+        try {
+            val obj = JSONObject(json)
+            atlasWidth = obj.optInt("atlas_width", 0)
+            atlasHeight = obj.optInt("atlas_height", 0)
+
+            val entries = obj.optJSONArray("entries")
+            atlasGlyphs = mutableListOf()
+            if (entries != null) {
+                for (i in 0 until entries.length()) {
+                    val e = entries.getJSONObject(i)
+                    atlasGlyphs += AtlasGlyphEntry(
+                        e.optInt("glyph_id", 0),
+                        e.optInt("atlas_x", 0),
+                        e.optInt("atlas_y", 0),
+                        e.optInt("atlas_w", 0),
+                        e.optInt("atlas_h", 0),
+                        e.optDouble("advance_x", 0.0).toFloat(),
+                        e.optDouble("bearing_x", 0.0).toFloat()
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("NOAT/IME", "Failed to parse atlas metadata JSON", e)
+            atlasWidth = 0
+            atlasHeight = 0
+            atlasGlyphs = mutableListOf()
         }
     }
 
@@ -331,10 +354,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                 val gx = lineX
                 val gy = baselineY - ah
+                val ux = if (ag != null) ag.x.toFloat() / atlasWidth.coerceAtLeast(1).toFloat() else 0f
+                val uy = if (ag != null) ag.y.toFloat() / atlasHeight.coerceAtLeast(1).toFloat() else 0f
+                val uw = if (ag != null) ag.w.toFloat() / atlasWidth.coerceAtLeast(1).toFloat() else 1f
+                val uh = if (ag != null) ag.h.toFloat() / atlasHeight.coerceAtLeast(1).toFloat() else 1f
 
-                // 12-float glyph instance, matching Rust SdfGlyphInstance:
+                // 16-float glyph instance, matching Rust SdfGlyphInstance:
                 // [pos_x, pos_y, scale_x, scale_y, color_r, color_g, color_b, color_a,
-                //  rotation, cluster_id, pad0, pad1]
+                //  rotation, cluster_id, uv_x, uv_y, uv_w, uv_h, pad0, pad1]
                 instances += gx
                 instances += gy
                 instances += aw
@@ -345,6 +372,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 instances += 1f // color_a
                 instances += 0f // rotation
                 instances += shapedClusterIds[clusterIdx].toFloat()
+                instances += ux
+                instances += uy
+                instances += uw
+                instances += uh
                 instances += 0f // pad0
                 instances += 0f // pad1
 
@@ -358,7 +389,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         gpuInstances = instances.toFloatArray()
-        gpuInstanceCount = shapedGlyphCount
+        // The uploaded instance count equals the actual number of instances built,
+        // not the original shaped glyph count (which may differ if some glyphs
+        // were dropped or clamped).
+        gpuInstanceCount = clusterIdx
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
