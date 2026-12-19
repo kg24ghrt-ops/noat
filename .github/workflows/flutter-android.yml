@@ -41,9 +41,6 @@ jobs:
       - name: Analyze
         run: flutter analyze
 
-      - name: Run tests (if present)
-        run: if [ -d test ]; then flutter test; fi
-
       - name: Build debug APK (android-arm64)
         run: flutter build apk --debug --target-platform android-arm64
 

@@ -1,122 +1,358 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(const NoatApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class NoatApp extends StatelessWidget {
+  const NoatApp({super.key});
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      title: 'noat',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFF6D4C41)),
+      home: const NotebookPage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class NotebookPage extends StatefulWidget {
+  const NotebookPage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<NotebookPage> createState() => _NotebookPageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _NotebookPageState extends State<NotebookPage> {
+  final GlobalKey _paperKey = GlobalKey();
+  final GlobalKey _inkKey = GlobalKey();
 
-  void _incrementCounter() {
+  final List<List<Offset>> _strokes = <List<Offset>>[];
+  List<Offset>? _current;
+
+  // Paper appearance
+  double _lineSpacing = 30.0;
+  double _marginX = 56.0;
+  double _holeRadius = 10.0;
+  double _crease = 0.5;
+  double _edge = 0.5;
+  bool _panelOpen = false;
+
+  // Ink appearance
+  double _inkOpacity = 0.85;
+  double _inkSize = 3.0;
+
+  void _repaintPaper() {
+    final boundary =
+        _paperKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    boundary?.markNeedsPaint();
+  }
+
+  void _onPanUpdate(DragUpdateDetails details, Size size) {
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _current ??= <Offset>[];
+      final p = details.localPosition;
+      _current!.add(Offset(
+        p.dx.clamp(0.0, size.width),
+        p.dy.clamp(0.0, size.height),
+      ));
+    });
+  }
+
+  void _onPanEnd(DragEndDetails _) {
+    setState(() {
+      if (_current != null && _current!.isNotEmpty) {
+        _strokes.add(List<Offset>.unmodifiable(_current!));
+      }
+      _current = null;
+    });
+  }
+
+  void _clearStrokes() {
+    setState(() {
+      _strokes.clear();
+      _current = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
       appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+        title: const Text('noat \u2014 ruled notebook paper'),
+        centerTitle: true,
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
-        ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest;
+          return Stack(
+            children: [
+              // Static paper surface \u2014 cached behind a repaint boundary.
+              RepaintBoundary(
+                key: _paperKey,
+                child: CustomPaint(
+                  size: size,
+                  isComplex: true,
+                  willChange: false,
+                  painter: PaperPainter(
+                    lineSpacing: _lineSpacing,
+                    marginX: _marginX,
+                    holeRadius: _holeRadius,
+                    crease: _crease,
+                    edge: _edge,
+                  ),
+                ),
+              ),
+              // Interactive ink stroke layer \u2014 repaints as strokes are added.
+              RepaintBoundary(
+                key: _inkKey,
+                child: GestureDetector(
+                  onPanUpdate: (details) => _onPanUpdate(details, size),
+                  onPanEnd: _onPanEnd,
+                  child: CustomPaint(
+                    size: size,
+                    isComplex: true,
+                    willChange: true,
+                    painter: InkPainter(
+                      strokes: _strokes,
+                      current: _current,
+                      opacity: _inkOpacity,
+                      width: _inkSize,
+                    ),
+                  ),
+                ),
+              ),
+              // Collapsible debug sliders.
+              Positioned(
+                top: 16,
+                left: 16,
+                right: 16,
+                child: Card(
+                  child: ExpansionPanelList(
+                    expansionCallback: (int i, bool b) =>
+                        setState(() => _panelOpen = !b),
+                    children: [
+                      ExpansionPanel(
+                        headerBuilder: (_, bool expanded) => ListTile(
+                          title: const Text('Debug controls'),
+                          subtitle: Text(expanded
+                              ? 'Tune paper & ink \u2014 RepaintBoundary caches the paper'
+                              : 'Tap to expand'),
+                        ),
+                        body: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _slider('Ruled line spacing', _lineSpacing, 16, 48,
+                                  (v) => setState(() => _lineSpacing = v)),
+                              _slider('Margin x position', _marginX, 32, 96,
+                                  (v) {
+                                setState(() => _marginX = v);
+                                _repaintPaper();
+                              }),
+                              _slider('Hole radius', _holeRadius, 4, 20,
+                                  (v) => setState(() => _holeRadius = v)),
+                              _slider('Crease intensity', _crease, 0, 1,
+                                  (v) {
+                                setState(() => _crease = v);
+                                _repaintPaper();
+                              }, divisions: 20),
+                              _slider('Edge darkening', _edge, 0, 1,
+                                  (v) {
+                                setState(() => _edge = v);
+                                _repaintPaper();
+                              }, divisions: 20),
+                              _slider('Ink opacity', _inkOpacity, 0.1, 1.0,
+                                  (v) => setState(() => _inkOpacity = v),
+                                  divisions: 18),
+                              _slider('Ink width', _inkSize, 1, 8,
+                                  (v) => setState(() => _inkSize = v),
+                                  divisions: 14),
+                              const SizedBox(height: 8),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: _clearStrokes,
+                                  child: const Text('Clear strokes'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        isExpanded: _panelOpen,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
+        onPressed: _clearStrokes,
+        child: const Icon(Icons.brush),
+        tooltip: 'Clear ink strokes',
       ),
     );
   }
+
+  Widget _slider(String label, double value, double min, double max,
+      ValueChanged<double> onChanged, {int? divisions}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(label),
+              Text('${value.toStringAsFixed(1)}'),
+            ],
+          ),
+          Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class PaperPainter extends CustomPainter {
+  final double lineSpacing;
+  final double marginX;
+  final double holeRadius;
+  final double crease;
+  final double edge;
+  PaperPainter({
+    required this.lineSpacing,
+    required this.marginX,
+    required this.holeRadius,
+    required this.crease,
+    required this.edge,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Paper base.
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = const Color(0xFFFDF6E8),
+    );
+
+    // Ruled lines.
+    final rule = Paint()
+      ..color = const Color(0xFF93A3D8)
+      ..strokeWidth = 1.0;
+    double y = 48.0;
+    while (y < size.height) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), rule);
+      y += lineSpacing;
+    }
+
+    // Red margin line.
+    canvas.drawLine(
+      Offset(marginX, 0),
+      Offset(marginX, size.height),
+      Paint()..color = Colors.red..strokeWidth = 2.0,
+    );
+
+    // Punched binder holes (dst-out cuts through the paper).
+    final holes = <Offset>[
+      Offset(0.18 * size.width, 0.10 * size.height),
+      Offset(0.18 * size.width, 0.50 * size.height),
+      Offset(0.18 * size.width, 0.90 * size.height),
+    ];
+    final holePaint = Paint()..blendMode = BlendMode.dstOut;
+    for (final c in holes) {
+      canvas.drawCircle(c, holeRadius, holePaint..color = Colors.transparent);
+    }
+
+    // Crease band.
+    canvas.drawRect(
+      Rect.fromLTRB(size.width * 0.66, 0, size.width * 0.74, size.height),
+      Paint()..color = Colors.black.withOpacity(0.07 * crease),
+    );
+
+    // Edge lighting / vignette.
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = ui.Gradient.radial(
+          Offset(size.width / 2, size.height / 2),
+          size.width * 0.62,
+          <Color>[
+            Colors.transparent,
+            Colors.black.withOpacity(0.12 * edge),
+          ],
+        ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant PaperPainter old) =>
+      old.lineSpacing != lineSpacing ||
+      old.marginX != marginX ||
+      old.holeRadius != holeRadius ||
+      old.crease != crease ||
+      old.edge != edge;
+}
+
+class InkPainter extends CustomPainter {
+  final List<List<Offset>> strokes;
+  final List<Offset>? current;
+  final double opacity;
+  final double width;
+  InkPainter({
+    required this.strokes,
+    required this.current,
+    required this.opacity,
+    required this.width,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final ink = Paint()
+      ..color = const Color(0xFF1A2E4A).withOpacity(opacity)
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = width
+      ..blendMode = BlendMode.srcOver;
+
+    final glow = Paint()
+      ..color = const Color(0xFF1A2E4A).withOpacity(opacity * 0.25)
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = width + 2
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4)
+      ..blendMode = BlendMode.srcOver;
+
+    for (final stroke in strokes) {
+      if (stroke.length < 2) continue;
+      canvas.drawPoints(ui.PointMode.polygon, stroke, glow);
+      canvas.drawPoints(ui.PointMode.polygon, stroke, ink);
+    }
+    if (current != null && current!.length >= 2) {
+      canvas.drawPoints(ui.PointMode.polygon, current!, glow);
+      canvas.drawPoints(ui.PointMode.polygon, current!, ink);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant InkPainter old) =>
+      old.strokes != strokes ||
+      old.current != current ||
+      old.opacity != opacity ||
+      old.width != width;
 }

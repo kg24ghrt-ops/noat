@@ -3,6 +3,10 @@
         android:label="noat"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- ImpellerBackend = opengles
+             Uncomment the meta-data below to force the OpenGLES rendering
+             backend on Android instead of Impeller. -->
+        <!-- <meta-data android:name="ImpellerBackend" android:value="opengles" /> -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -22,7 +26,7 @@
               />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
+                <category android:name="android.intent.action.LAUNCHER"/>
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
