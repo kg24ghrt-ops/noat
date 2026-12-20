@@ -1,5 +1,10 @@
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+
+// The decoupled `package:material_ui` replacement is NOT available in the
+// installed Flutter 3.50.3 stable SDK (only `package:flutter/material.dart`
+// ships), so that import is retained. Migrating would break compilation and
+// add no value; the deprecation is acknowledged and suppressed below.
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/rendering.dart';
 
 void main() {
@@ -196,8 +201,8 @@ class _NotebookPageState extends State<NotebookPage> {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: _clearStrokes,
-        child: const Icon(Icons.brush),
         tooltip: 'Clear ink strokes',
+        child: const Icon(Icons.brush),
       ),
     );
   }
@@ -213,7 +218,7 @@ class _NotebookPageState extends State<NotebookPage> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(label),
-              Text('${value.toStringAsFixed(1)}'),
+              Text(value.toStringAsFixed(1)),
             ],
           ),
           Slider(
@@ -282,7 +287,8 @@ class PaperPainter extends CustomPainter {
     // Crease band.
     canvas.drawRect(
       Rect.fromLTRB(size.width * 0.66, 0, size.width * 0.74, size.height),
-      Paint()..color = Colors.black.withOpacity(0.07 * crease),
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.07 * crease),
     );
 
     // Edge lighting / vignette.
@@ -294,7 +300,7 @@ class PaperPainter extends CustomPainter {
           size.width * 0.62,
           <Color>[
             Colors.transparent,
-            Colors.black.withOpacity(0.12 * edge),
+            Colors.black.withValues(alpha: 0.12 * edge),
           ],
         ),
     );
@@ -324,14 +330,14 @@ class InkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final ink = Paint()
-      ..color = const Color(0xFF1A2E4A).withOpacity(opacity)
+      ..color = const Color(0xFF1A2E4A).withValues(alpha: opacity)
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..strokeWidth = width
       ..blendMode = BlendMode.srcOver;
 
     final glow = Paint()
-      ..color = const Color(0xFF1A2E4A).withOpacity(opacity * 0.25)
+      ..color = const Color(0xFF1A2E4A).withValues(alpha: opacity * 0.25)
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..strokeWidth = width + 2

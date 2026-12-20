@@ -1,3 +1,8 @@
+// The decoupled `package:material_ui` replacement is NOT available in the
+// installed Flutter 3.50.3 stable SDK, so `package:flutter/material.dart` is
+// retained. Migrating would break compilation; the deprecation is acknowledged
+// and suppressed below.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

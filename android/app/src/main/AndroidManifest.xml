@@ -5,8 +5,8 @@
         android:icon="@mipmap/ic_launcher">
         <!-- ImpellerBackend = opengles
              Uncomment the meta-data below to force the OpenGLES rendering
-             backend on Android instead of Impeller. -->
-        <!-- <meta-data android:name="ImpellerBackend" android:value="opengles" /> -->
+             backend on Android instead of Impeller. Placed inside <application>. -->
+        <!-- <meta-data android:name="io.flutter.embedding.android.ImpellerBackend" android:value="opengles" /> -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
