@@ -2,8 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../features/notebook/document.dart';
 import '../core/constants.dart';
+
+/// Encodes [document] to JSON. Top-level so it can be run via [compute] off
+/// the UI thread without capturing the store or its directory.
+String encodeDocument(Document document) => jsonEncode(document.toJson());
 
 /// Persists [Document] instances as JSON on the local filesystem.
 ///
@@ -39,6 +45,15 @@ class DocumentStore {
   Future<void> save(Document document) async {
     await _ensureDirectory();
     final json = jsonEncode(document.toJson());
+    await _documentFile.writeAsString(json, mode: FileMode.write);
+  }
+
+  /// Like [save], but performs the expensive [jsonEncode] on a background
+  /// isolate via [compute] so the UI thread is not blocked while encoding a
+  /// large document. The file write itself stays on this isolate.
+  Future<void> saveOffUiThread(Document document) async {
+    final json = await compute(encodeDocument, document);
+    await _ensureDirectory();
     await _documentFile.writeAsString(json, mode: FileMode.write);
   }
 

@@ -4,7 +4,9 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 import '../../core/constants.dart';
+import '../../rendering/ink_cache.dart';
 import '../../rendering/ink_painter.dart';
+import '../../rendering/paper_cache.dart';
 import '../../rendering/paper_painter.dart';
 import '../../rendering/paper_shader.dart';
 import '../../storage/document_store.dart';
@@ -14,7 +16,7 @@ import '../notebook/paper_style.dart';
 /// The notebook editing surface.
 ///
 /// Responsibilities:
-///  - own the [Document] and [PaperShader]
+///  - own the [Document], [PaperShader] and [InkCache]
 ///  - translate pointer/stylus input into [InkStroke]s
 ///  - coordinate the GPU paper layer and the ink layer
 ///  - persist the document on stroke completion and clear
@@ -28,18 +30,26 @@ class NotebookPage extends StatefulWidget {
 class _NotebookPageState extends State<NotebookPage> {
   final PaperShader _paperShader = PaperShader();
   final DocumentStore _store = DocumentStore();
+  final InkCache _inkCache = InkCache();
+  late PaperCache _paperCache;
 
   Document _document = Document(
     id: 'default',
     paperStyle: PaperStyles.b5Ruled(),
   );
 
-  InkStroke? _current;
+  /// Live stroke points being drawn right now. Mutated in place (no list copy
+  /// per pointer move); [_liveVersion] drives repaints.
+  final List<ui.Offset> _livePoints = <ui.Offset>[];
+  final ValueNotifier<int> _liveVersion = ValueNotifier<int>(0);
+
   bool _isSaving = false;
+  bool _paperBaking = false;
 
   @override
   void initState() {
     super.initState();
+    _paperCache = PaperCache(shader: _paperShader);
     _load();
     _paperShader.load().then((_) {
       if (mounted) {
@@ -50,6 +60,9 @@ class _NotebookPageState extends State<NotebookPage> {
 
   @override
   void dispose() {
+    _liveVersion.dispose();
+    _inkCache.dispose();
+    _paperCache.dispose();
     _paperShader.shader?.dispose();
     super.dispose();
   }
@@ -73,13 +86,16 @@ class _NotebookPageState extends State<NotebookPage> {
   }
 
   /// Persists the current document.
+  ///
+  /// JSON encoding runs on a background isolate so the UI thread is not blocked
+  /// while encoding a large document.
   Future<void> _persist() async {
     if (_isSaving) {
       return;
     }
     setState(() => _isSaving = true);
     try {
-      await _store.save(_document);
+      await _store.saveOffUiThread(_document);
     } on DocumentStoreException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -94,48 +110,60 @@ class _NotebookPageState extends State<NotebookPage> {
   }
 
   void _startStroke(ui.Offset point, Size pageSize) {
-    setState(() {
-      _current = InkStroke(
-        points: <ui.Offset>[point.clampToPage(pageSize)],
-        width: AppConstants.defaultInkWidth,
-        color: AppConstants.defaultInkColor,
-      );
-    });
+    _livePoints
+      ..clear()
+      ..add(point.clampToPage(pageSize));
+    _liveVersion.value++;
   }
 
   void _addPoint(ui.Offset point, Size pageSize) {
-    if (_current == null) {
-      return;
-    }
-    setState(() {
-      _current = _current!.copyWith(
-        points: <ui.Offset>[..._current!.points, point.clampToPage(pageSize)],
-      );
-    });
+    _livePoints.add(point.clampToPage(pageSize));
+    _liveVersion.value++;
   }
 
-  void _endStroke() {
-    final current = _current;
-    if (current == null || current.points.length < 2) {
-      setState(() => _current = null);
+  void _endStroke() async {
+    final points = List<ui.Offset>.unmodifiable(_livePoints);
+    _livePoints.clear();
+    _liveVersion.value++;
+
+    if (points.length < 2) {
       return;
     }
+
+    final stroke = InkStroke(
+      points: points,
+      width: AppConstants.defaultInkWidth,
+      color: AppConstants.defaultInkColor,
+    );
     setState(() {
-      _document = _document.withStroke(current);
-      _current = null;
+      _document = _document.withStroke(stroke);
     });
+    // Bake the finished strokes into the cached image so they are never
+    // redrawn per pointer move. Runs after the UI rebuild so drawing stays
+    // smooth; the next frame picks up the new image.
+    await _inkCache.rebake(_document.strokes, size: _lastSize);
+    if (mounted) {
+      setState(() {}); // Pick up the new cached image.
+    }
     _persist();
   }
 
+  /// Viewport size last seen in [build], used to size the ink cache image.
+  Size _lastSize = Size.zero;
+
   void _clear() {
+    _livePoints.clear();
+    _liveVersion.value++;
+    _inkCache.clear();
     setState(() {
       _document = _document.cleared();
-      _current = null;
     });
     _persist();
   }
 
   void _setPaperStyle(PaperStyleConfig style) {
+    _inkCache.clear();
+    _paperCache.clear(); // paper must be rebaked under the new style
     setState(() {
       _document = _document.copyWith(paperStyle: style);
     });
@@ -145,6 +173,16 @@ class _NotebookPageState extends State<NotebookPage> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    _lastSize = size;
+
+    // Bake the paper shader to an image once it is ready; rebakes only when
+    // style/viewport change. The shader does not re-run every frame.
+    if (_paperShader.isReady && _paperCache.image == null && !_paperBaking) {
+      _paperBaking = true;
+      _paperCache
+          .rebake(_document.paperStyle, size)
+          .then((_) => setState(() => _paperBaking = false));
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -169,20 +207,30 @@ class _NotebookPageState extends State<NotebookPage> {
               child: CustomPaint(
                 size: size,
                 painter: PaperPainter(
+                  cache: _paperCache,
                   shader: _paperShader,
                   style: _document.paperStyle,
                   viewport: size,
                 ),
               ),
             ),
-            // Ink layer on top, repaints independently as strokes are added.
-            RepaintBoundary(
-              child: CustomPaint(
-                size: size,
-                painter: InkPainter(
-                  strokes: _document.strokes,
-                  current: _current,
-                  opacity: AppConstants.defaultInkOpacity,
+            // Ink layer: finished strokes cached as a single image; only the
+            // live stroke is re-issued per pointer move. A fresh repaint
+            // boundary per version re-rasterizes the ink layer cheaply
+            // (one image draw plus the live stroke) without rebuilding the
+            // rest of the page.
+            ValueListenableBuilder<int>(
+              valueListenable: _liveVersion,
+              builder: (_, version, _) => RepaintBoundary(
+                key: ValueKey<int>(version),
+                child: CustomPaint(
+                  size: size,
+                  painter: InkPainter(
+                    finished: _inkCache.image,
+                    current: _livePoints,
+                    opacity: AppConstants.defaultInkOpacity,
+                    version: version,
+                  ),
                 ),
               ),
             ),
