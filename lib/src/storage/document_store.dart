@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -21,7 +20,8 @@ class DocumentStore {
 
   /// Creates a store that writes to [directory]. Defaults to the current
   /// working directory.
-  DocumentStore({Directory? directory}) : _directory = directory ?? Directory.current;
+  DocumentStore({Directory? directory})
+    : _directory = directory ?? Directory.current;
 
   /// The full path to the document file.
   File get _documentFile => File('${_directory.path}/$fileName');
@@ -88,5 +88,6 @@ class DocumentStoreException implements Exception {
   DocumentStoreException(this.message, [this.cause]);
 
   @override
-  String toString() => 'DocumentStoreException: $message${cause == null ? '' : ' (cause: $cause)'}';
+  String toString() =>
+      'DocumentStoreException: $message${cause == null ? '' : ' (cause: $cause)'}';
 }

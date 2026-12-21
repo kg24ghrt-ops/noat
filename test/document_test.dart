@@ -19,9 +19,7 @@ void main() {
     });
 
     test('Document round-trips through JSON', () {
-      final stroke = InkStroke(
-        points: <Offset>[Offset(1, 2), Offset(3, 4)],
-      );
+      final stroke = InkStroke(points: <Offset>[Offset(1, 2), Offset(3, 4)]);
       final document = Document(
         id: 'doc-1',
         strokes: <InkStroke>[stroke],

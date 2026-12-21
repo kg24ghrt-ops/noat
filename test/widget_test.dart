@@ -13,7 +13,9 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('notebook page renders and clears strokes', (WidgetTester tester) async {
+  testWidgets('notebook page renders and clears strokes', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(const MaterialApp(home: NotebookPage()));
     await tester.pumpAndSettle();
 

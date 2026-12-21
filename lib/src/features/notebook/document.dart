@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 import '../../core/constants.dart';
@@ -25,12 +24,12 @@ class InkStroke {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'points': points
-            .map((p) => <String, double>{'x': p.dx, 'y': p.dy})
-            .toList(),
-        'width': width,
-        'color': color.toARGB32(),
-      };
+    'points': points
+        .map((p) => <String, double>{'x': p.dx, 'y': p.dy})
+        .toList(),
+    'width': width,
+    'color': color.toARGB32(),
+  };
 
   factory InkStroke.fromJson(Map<String, dynamic> json) {
     final points = (json['points'] as List)
@@ -79,17 +78,17 @@ class Document {
   Document cleared() => copyWith(strokes: <InkStroke>[]);
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'paperStyle': <String, dynamic>{
-          'style': paperStyle.style.index,
-          'lineSpacing': paperStyle.lineSpacing,
-          'marginX': paperStyle.marginX,
-          'grain': paperStyle.grain,
-          'crease': paperStyle.crease,
-          'edge': paperStyle.edge,
-        },
-        'strokes': strokes.map((s) => s.toJson()).toList(),
-      };
+    'id': id,
+    'paperStyle': <String, dynamic>{
+      'style': paperStyle.style.index,
+      'lineSpacing': paperStyle.lineSpacing,
+      'marginX': paperStyle.marginX,
+      'grain': paperStyle.grain,
+      'crease': paperStyle.crease,
+      'edge': paperStyle.edge,
+    },
+    'strokes': strokes.map((s) => s.toJson()).toList(),
+  };
 
   factory Document.fromJson(Map<String, dynamic> json) {
     final styleMap = (json['paperStyle'] as Map?)?.cast<String, dynamic>();
@@ -97,21 +96,29 @@ class Document {
     if (styleMap != null) {
       paperStyle = PaperStyleConfig(
         style: PaperStyle.values[(styleMap['style'] as int?) ?? 0],
-        lineSpacing: (styleMap['lineSpacing'] as num?)?.toDouble() ??
+        lineSpacing:
+            (styleMap['lineSpacing'] as num?)?.toDouble() ??
             AppConstants.defaultLineSpacing,
-        marginX: (styleMap['marginX'] as num?)?.toDouble() ??
+        marginX:
+            (styleMap['marginX'] as num?)?.toDouble() ??
             AppConstants.defaultMarginX,
-        grain: (styleMap['grain'] as num?)?.toDouble() ?? AppConstants.defaultGrain,
-        crease: (styleMap['crease'] as num?)?.toDouble() ?? AppConstants.defaultCrease,
-        edge: (styleMap['edge'] as num?)?.toDouble() ?? AppConstants.defaultEdge,
+        grain:
+            (styleMap['grain'] as num?)?.toDouble() ??
+            AppConstants.defaultGrain,
+        crease:
+            (styleMap['crease'] as num?)?.toDouble() ??
+            AppConstants.defaultCrease,
+        edge:
+            (styleMap['edge'] as num?)?.toDouble() ?? AppConstants.defaultEdge,
       );
     } else {
       paperStyle = PaperStyles.b5Ruled();
     }
-    final strokes = (json['strokes'] as List?)
-        ?.cast<Map<String, dynamic>>()
-        .map<InkStroke>((s) => InkStroke.fromJson(s))
-        .toList() ??
+    final strokes =
+        (json['strokes'] as List?)
+            ?.cast<Map<String, dynamic>>()
+            .map<InkStroke>((s) => InkStroke.fromJson(s))
+            .toList() ??
         <InkStroke>[];
     return Document(
       id: json['id'] as String? ?? 'default',

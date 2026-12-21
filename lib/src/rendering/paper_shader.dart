@@ -1,4 +1,3 @@
-
 import 'dart:ui' as ui;
 
 import '../features/notebook/paper_style.dart';
@@ -80,20 +79,14 @@ class PaperShader {
     s.getUniformFloat('u_grain').set(style.grain.clamp(0.0, 1.0));
     s.getUniformFloat('u_crease').set(style.crease.clamp(0.0, 1.0));
     s.getUniformFloat('u_edge').set(style.edge.clamp(0.0, 1.0));
-    s.getUniformVec3('u_paper_color').set(
-      style.paperColor.r,
-      style.paperColor.g,
-      style.paperColor.b,
-    );
-    s.getUniformVec3('u_rule_color').set(
-      style.ruleColor.r,
-      style.ruleColor.g,
-      style.ruleColor.b,
-    );
-    s.getUniformVec3('u_margin_color').set(
-      style.marginColor.r,
-      style.marginColor.g,
-      style.marginColor.b,
-    );
+    s
+        .getUniformVec3('u_paper_color')
+        .set(style.paperColor.r, style.paperColor.g, style.paperColor.b);
+    s
+        .getUniformVec3('u_rule_color')
+        .set(style.ruleColor.r, style.ruleColor.g, style.ruleColor.b);
+    s
+        .getUniformVec3('u_margin_color')
+        .set(style.marginColor.r, style.marginColor.g, style.marginColor.b);
   }
 }

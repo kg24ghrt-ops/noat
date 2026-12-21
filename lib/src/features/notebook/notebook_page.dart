@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -160,8 +159,7 @@ class _NotebookPageState extends State<NotebookPage> {
         ],
       ),
       body: GestureDetector(
-        onPanStart: (details) =>
-            _startStroke(details.localPosition, size),
+        onPanStart: (details) => _startStroke(details.localPosition, size),
         onPanUpdate: (details) => _addPoint(details.localPosition, size),
         onPanEnd: (_) => _endStroke(),
         child: Stack(
@@ -198,7 +196,10 @@ class _NotebookPageState extends State<NotebookPage> {
                   borderRadius: BorderRadius.circular(8),
                   child: const Padding(
                     padding: EdgeInsets.all(8),
-                    child: Text('Saving...', style: TextStyle(color: Colors.white)),
+                    child: Text(
+                      'Saving...',
+                      style: TextStyle(color: Colors.white),
+                    ),
                   ),
                 ),
               ),
@@ -228,10 +229,7 @@ class _NotebookPageState extends State<NotebookPage> {
 /// Offset clamped to the writable page bounds.
 extension _PageOffset on ui.Offset {
   ui.Offset clampToPage(Size size) {
-    return ui.Offset(
-      dx.clamp(0.0, size.width),
-      dy.clamp(0.0, size.height),
-    );
+    return ui.Offset(dx.clamp(0.0, size.width), dy.clamp(0.0, size.height));
   }
 }
 
@@ -250,17 +248,20 @@ class _PaperStyleSheet extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-          const Text('Paper style', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 12),
-          ..._styleButtons(context),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Done'),
+            const Text(
+              'Paper style',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),
-          ),
+            const SizedBox(height: 12),
+            ..._styleButtons(context),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Done'),
+              ),
+            ),
           ],
         ),
       ),
@@ -275,16 +276,18 @@ class _PaperStyleSheet extends StatelessWidget {
       PaperStyles.grid(),
     ];
     return configs
-        .map((config) => ListTile(
-              leading: _stylePreview(config),
-              title: Text(_label(config)),
-              subtitle: Text(
-                '${config.lineSpacing.toStringAsFixed(0)}px spacing • ${config.marginX.toStringAsFixed(0)}px margin',
-                style: const TextStyle(fontSize: 12),
-              ),
-              selected: _same(config, document.paperStyle),
-              onTap: () => Navigator.pop(context, config),
-            ))
+        .map(
+          (config) => ListTile(
+            leading: _stylePreview(config),
+            title: Text(_label(config)),
+            subtitle: Text(
+              '${config.lineSpacing.toStringAsFixed(0)}px spacing • ${config.marginX.toStringAsFixed(0)}px margin',
+              style: const TextStyle(fontSize: 12),
+            ),
+            selected: _same(config, document.paperStyle),
+            onTap: () => Navigator.pop(context, config),
+          ),
+        )
         .toList();
   }
 

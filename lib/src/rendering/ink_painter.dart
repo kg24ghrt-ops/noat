@@ -1,4 +1,3 @@
-
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -14,11 +13,7 @@ class InkPainter extends CustomPainter {
   final InkStroke? current;
   final double opacity;
 
-  InkPainter({
-    required this.strokes,
-    this.current,
-    this.opacity = 0.9,
-  });
+  InkPainter({required this.strokes, this.current, this.opacity = 0.9});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -59,5 +54,7 @@ class InkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant InkPainter old) =>
-      old.strokes != strokes || old.current != current || old.opacity != opacity;
+      old.strokes != strokes ||
+      old.current != current ||
+      old.opacity != opacity;
 }

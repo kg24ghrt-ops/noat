@@ -40,7 +40,10 @@ void main() {
       expect(loaded, isNotNull);
       expect(loaded!.id, 'doc-1');
       expect(loaded.strokes.length, 1);
-      expect(loaded.strokes.first.points, <Offset>[Offset(10, 20), Offset(30, 40)]);
+      expect(loaded.strokes.first.points, <Offset>[
+        Offset(10, 20),
+        Offset(30, 40),
+      ]);
       expect(loaded.paperStyle.style, PaperStyle.ruled);
     });
 

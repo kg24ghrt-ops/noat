@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 import '../features/notebook/paper_style.dart';
@@ -24,10 +23,7 @@ class PaperPainter extends CustomPainter {
     final shaderInstance = shader.shader;
     if (shaderInstance == null) {
       // Fallback: flat paper surface until the GPU shader is ready.
-      canvas.drawRect(
-        Offset.zero & size,
-        Paint()..color = style.paperColor,
-      );
+      canvas.drawRect(Offset.zero & size, Paint()..color = style.paperColor);
       return;
     }
     shader.applyUniforms(style, viewport);
