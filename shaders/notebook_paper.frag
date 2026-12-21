@@ -1,119 +1,197 @@
+#version 320 es
+precision highp float;
+
+#include <flutter/runtime_effect.glsl>
+
 // notebook_paper.frag
-// Reference fragment shader for a hyper-realistic ruled notebook paper surface.
+// GPU-powered realistic notebook paper surface.
 //
-// NOTE: This GLSL is a reference asset shipped with the app. The stable Flutter
-// engine on this channel does not expose runtime fragment shaders
-// (FragmentShader.fromAsset is unavailable), so the Dart layer mirrors the same
-// visual in CustomPaint (see lib/main.dart, PaperPainter). The shader source is
-// kept so it travels with the app and can be loaded by a future engine that
-// exposes runtime fragment shaders. It is NOT loaded at runtime.
+// Loaded at runtime via FragmentProgram.fromAsset('shaders/notebook_paper.frag').
+// All uniforms use explicit layout locations; the Dart layer sets them by name
+// (see lib/src/rendering/paper_shader.dart).
 //
-// Uniforms:
-//   u_resolution   viewport size (pixels)
-//   u_line_spacing distance between ruled lines (pixels)
-//   u_margin_x     x position of the red margin line (pixels)
-//   u_hole_radius  radius of the punched binder holes (pixels)
-//   u_crease       crease intensity (0..1)
-//   u_edge         edge darkening intensity (0..1)
-//   u_time         animation time (unused, reserved)
+// Uniform locations:
+//   0  u_viewport        vec2   viewport size in pixels
+//   1  u_line_spacing    float  distance between ruled/grid lines (px, >0)
+//   2  u_margin_x        float  x position of the red margin line (px)
+//   3  u_style           float  0 = blank, 1 = ruled, 2 = grid
+//   4  u_grain           float  paper fiber/grain intensity (0..1)
+//   5  u_crease          float  center crease intensity (0..1)
+//   6  u_edge            float  edge vignette intensity (0..1)
+//   7  u_paper_color     vec3   base paper color (warm off-white)
+//   8  u_rule_color      vec3   ruled/grid line color
+//   9  u_margin_color    vec3   margin line color
+//
+// Built-in: FlutterFragCoord() returns the fragment coordinate in screen pixels.
 
-// Precision: mediump is sufficient for screen-space paper shading and is accepted
-// by both OpenGL ES (Impeller OpenGLES backend) and Vulkan (Impeller Vulkan
-// backend, where precision qualifiers are accepted but ignored).
-precision mediump float;
+layout(location = 0) uniform vec2 u_viewport;
+layout(location = 1) uniform float u_line_spacing;
+layout(location = 2) uniform float u_margin_x;
+layout(location = 3) uniform float u_style;
+layout(location = 4) uniform float u_grain;
+layout(location = 5) uniform float u_crease;
+layout(location = 6) uniform float u_edge;
+layout(location = 7) uniform vec3 u_paper_color;
+layout(location = 8) uniform vec3 u_rule_color;
+layout(location = 9) uniform vec3 u_margin_color;
 
-uniform vec2  u_resolution;
-uniform float u_line_spacing;
-uniform float u_margin_x;
-uniform float u_hole_radius;
-uniform float u_crease;
-uniform float u_edge;
-uniform float u_time;
+layout(location = 0) out vec4 fragColor;
 
-varying vec2 v_texCoord;
+// ---------------------------------------------------------------------------
+// Deterministic hash / noise (no texture samples, no external dependencies).
+// ---------------------------------------------------------------------------
 
-const vec3 PAPER   = vec3(0.992, 0.984, 0.940); // warm off-white paper
-const vec3 RULE    = vec3(0.72, 0.78, 0.92);   // ruled line blue
-const vec3 MARGIN  = vec3(0.80, 0.20, 0.24);   // red margin line
-const vec3 SHADOW  = vec3(0.0, 0.0, 0.0);
+float hash1(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
 
-// Ruled lines. Guards against spacing <= 0 (division/modulo by zero).
-float ruled(in vec2 uv, float spacing) {
+float hash2(vec2 p) {
+    return fract(cos(dot(p, vec2(263.1, 173.9))) * 98765.4321);
+}
+
+// Bilinear value noise.
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(hash1(i), hash1(i + vec2(1.0, 0.0)), f.x);
+    float b = mix(hash1(i + vec2(0.0, 1.0)), hash1(i + vec2(1.0, 1.0)), f.x);
+    return mix(a, b, f.y);
+}
+
+// Fractal brownian motion - layered noise for paper fiber.
+float fbm(vec2 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    float freq = 1.0;
+    for (int i = 0; i < 4; i++) {
+        v += amp * noise(p * freq);
+        freq *= 2.0;
+        amp *= 0.5;
+    }
+    return v;
+}
+
+// Directional fiber noise - shifts one octave per channel to look like paper
+// fibers rather than monochrome television static.
+float fiber(vec2 p) {
+    vec2 offset = vec2(0.0, 0.0);
+    float r = 0.0;
+    float amp = 0.6;
+    float freq = 1.0;
+    for (int i = 0; i < 3; i++) {
+        r += amp * noise(p * freq + offset);
+        offset += vec2(0.7, 0.3);
+        freq *= 2.1;
+        amp *= 0.5;
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Ruling.
+// ---------------------------------------------------------------------------
+
+// Thin line intensity centered on multiples of [spacing]. Width is ~1 pixel.
+float lineBand(float coord, float spacing) {
     if (spacing <= 0.0) {
         return 0.0;
     }
-    float y = mod(uv.y * u_resolution.y, spacing);
-    float line = smoothstep(0.0, 1.0, 1.2 - abs(y - spacing * 0.5) * 6.0);
-    return line;
+    float d = abs(mod(coord + spacing * 0.5, spacing) - spacing * 0.5);
+    return 1.0 - smoothstep(0.0, 1.2, d);
 }
 
-// Red margin line. mx is in pixels; x = uv.x * resolution.x is in pixels.
-float marginLine(in vec2 uv, float mx) {
-    float x = uv.x * u_resolution.x;
-    return smoothstep(mx - 1.0, mx + 1.0, x) * (1.0 - smoothstep(mx + 1.0, mx + 3.0, x));
+// Ruled lines: horizontal bands across the page.
+float ruled(float y, float spacing) {
+    return lineBand(y, spacing);
 }
 
-// Punched binder holes. Each hole is full strength at center (1.0) fading to
-// 0.0 one pixel past the radius. smoothstep(edge0, edge1, x) requires edge0 <
-// edge1; results are undefined otherwise, so edge0 = radius, edge1 = radius+1.
-float holes(in vec2 uv) {
-    vec2 p = uv * u_resolution;
+// Grid lines: horizontal and vertical bands.
+float grid(float x, float y, float spacing) {
+    return max(lineBand(x, spacing), lineBand(y, spacing));
+}
+
+// ---------------------------------------------------------------------------
+// Surface features.
+// ---------------------------------------------------------------------------
+
+// Punched binder holes (subtle, three holes down the left side).
+float binderHoles(vec2 p) {
     float d = 0.0;
-    d += 1.0 - smoothstep(u_hole_radius, u_hole_radius + 1.0,
-        length(p - vec2(0.18 * u_resolution.x, 0.10 * u_resolution.y)));
-    d += 1.0 - smoothstep(u_hole_radius, u_hole_radius + 1.0,
-        length(p - vec2(0.18 * u_resolution.x, 0.50 * u_resolution.y)));
-    d += 1.0 - smoothstep(u_hole_radius, u_hole_radius + 1.0,
-        length(p - vec2(0.18 * u_resolution.x, 0.90 * u_resolution.y)));
+    d += 1.0 - smoothstep(10.0, 11.0, length(p - vec2(0.18 * u_viewport.x, 0.10 * u_viewport.y)));
+    d += 1.0 - smoothstep(10.0, 11.0, length(p - vec2(0.18 * u_viewport.x, 0.50 * u_viewport.y)));
+    d += 1.0 - smoothstep(10.0, 11.0, length(p - vec2(0.18 * u_viewport.x, 0.90 * u_viewport.y)));
     return clamp(d, 0.0, 1.0);
 }
 
-// Crease band around x in [0.62, 0.94] of the page width.
-float crease(in vec2 uv, float amount) {
-    float x = uv.x;
-    float c = 1.0 - smoothstep(0.62, 0.78, x) * amount;
-    c *= 1.0 - smoothstep(0.78, 0.94, x) * amount * 0.5;
-    return clamp(c, 0.0, 1.0);
+// Center crease band.
+float creaseBand(float x, float amount) {
+    if (amount <= 0.0) {
+        return 1.0;
+    }
+    float cx = u_viewport.x * 0.5;
+    float w = u_viewport.x * 0.06;
+    float d = abs(x - cx) / w;
+    return 1.0 - amount * 0.06 * (1.0 - smoothstep(0.0, 1.0, d));
 }
 
-// Edge vignette. r in [0, 1] from center to the corner radius scale.
-float vignette(in vec2 uv, float amount) {
-    vec2 d = uv - 0.5;
-    float r = length(d) / 0.8;
+// Edge vignette.
+float edgeVignette(vec2 p, float amount) {
+    if (amount <= 0.0) {
+        return 1.0;
+    }
+    vec2 d = p - u_viewport * 0.5;
+    float r = length(d) / (length(u_viewport) * 0.55);
     r = clamp(r, 0.0, 1.0);
-    return 1.0 - smoothstep(0.0, 1.0, r) * amount;
+    return 1.0 - amount * 0.14 * smoothstep(0.0, 1.0, r);
 }
+
+// ---------------------------------------------------------------------------
+// Main.
+// ---------------------------------------------------------------------------
 
 void main() {
-    vec2 uv = v_texCoord;
-    // Guard against a zero viewport so no division/modulo by zero can occur.
-    if (u_resolution.x <= 0.0 || u_resolution.y <= 0.0) {
-        gl_FragColor = vec4(PAPER, 1.0);
+    vec2 p = FlutterFragCoord();
+
+    // Guard against a degenerate viewport.
+    if (u_viewport.x <= 0.0 || u_viewport.y <= 0.0) {
+        fragColor = vec4(u_paper_color, 1.0);
         return;
     }
 
-    vec3 color = PAPER;
+    // Base paper color with subtle non-uniform tint variation.
+    vec3 color = u_paper_color;
+    float tint = 0.985 + 0.025 * hash2(p * 0.01);
+    color *= tint;
 
-    // ruled lines
-    float rule = ruled(uv, u_line_spacing);
-    color = mix(color, RULE, rule * 0.55);
+    // Fine grain + directional paper fibers.
+    float grain = fbm(p * 0.04) * 0.018 + fiber(p * 0.02) * 0.010;
+    color += grain * u_grain;
 
-    // red margin line
-    float mar = marginLine(uv, u_margin_x);
-    color = mix(color, MARGIN, mar * 0.9);
+    // Ruling.
+    float rule = 0.0;
+    if (u_style >= 1.0) {
+        if (u_style >= 2.0) {
+            rule = grid(p.x, p.y, u_line_spacing);
+        } else {
+            rule = ruled(p.y, u_line_spacing);
+        }
+    }
+    color = mix(color, u_rule_color, rule * 0.5);
 
-    // punched binder holes (dst-out style)
-    float h = holes(uv);
-    color = mix(color, SHADOW, h * 0.95);
+    // Red margin line (single vertical line at u_margin_x).
+    float mDist = abs(p.x - u_margin_x);
+    float mar = 1.0 - smoothstep(0.0, 1.4, mDist);
+    color = mix(color, u_margin_color, mar * 0.9);
 
-    // crease + edge lighting
-    color *= crease(uv, u_crease);
-    color *= vignette(uv, u_edge);
+    // Binder holes (subtle).
+    color = mix(color, vec3(0.0), binderHoles(p) * 0.5);
 
-    // subtle grain / fiber noise (deterministic, clamped range)
-    float noise = fract(sin(dot(uv, vec2(12.9898, 78.233))) * 43758.5453);
-    color += noise * 0.015;
+    // Depth: crease and edge vignette.
+    color *= creaseBand(p.x, u_crease);
+    color *= edgeVignette(p, u_edge);
+
     color = clamp(color, 0.0, 1.0);
 
-    gl_FragColor = vec4(color, 1.0);
+    fragColor = vec4(color, 1.0);
 }

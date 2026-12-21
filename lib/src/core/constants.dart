@@ -1,0 +1,46 @@
+
+import 'package:flutter/material.dart';
+
+/// Application-wide constants for NOAT.
+class AppConstants {
+  AppConstants._();
+
+  /// The shader asset loaded by the GPU paper renderer.
+  static const String paperShaderAsset = 'shaders/notebook_paper.frag';
+
+  /// Default file name used for document persistence.
+  static const String documentFileName = 'noat_document.json';
+
+  /// Default warm off-white B5 notebook paper color.
+  static const Color defaultPaperColor = Color(0xFFFCF9F0);
+
+  /// Default ruled-line color (soft blue).
+  static const Color defaultRuleColor = Color(0xFF8FA3D8);
+
+  /// Default margin line color (red).
+  static const Color defaultMarginColor = Color(0xFFC94545);
+
+  /// Default ink color (dark slate).
+  static const Color defaultInkColor = Color(0xFF1A2E4A);
+
+  /// Default ruled line spacing in logical pixels.
+  static const double defaultLineSpacing = 28.0;
+
+  /// Default margin line x position in logical pixels.
+  static const double defaultMarginX = 56.0;
+
+  /// Default paper grain intensity (0..1).
+  static const double defaultGrain = 1.0;
+
+  /// Default crease intensity (0..1).
+  static const double defaultCrease = 0.45;
+
+  /// Default edge vignette intensity (0..1).
+  static const double defaultEdge = 0.55;
+
+  /// Default stroke width in logical pixels.
+  static const double defaultInkWidth = 3.0;
+
+  /// Default ink opacity.
+  static const double defaultInkOpacity = 0.9;
+}
