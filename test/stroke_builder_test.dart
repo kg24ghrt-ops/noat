@@ -4,9 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noat/src/rendering/stroke_builder.dart';
 
 /// Independent full-rebuild reference: recomputes the stroke geometry from
-/// scratch (bisector joins, miter width compensation, round end caps) without
-/// using [StrokeBuilder]. Used to verify the incremental builder produces
-/// identical output.
+/// scratch (bisector joins, miter width compensation) without using
+/// [StrokeBuilder]. Used to verify the incremental builder produces identical
+/// per-vertex output.
 List<double> expectedPositions(List<ui.Offset> points, double width) {
   final n = points.length;
   final half = width / 2.0;
@@ -31,6 +31,34 @@ List<int> expectedColors(List<ui.Offset> points, int color) {
   final edge = color & 0x00FFFFFF;
   for (var i = 0; i < n; i++) {
     out.addAll(<int>[edge, color, edge]);
+  }
+  return out;
+}
+
+/// Expected index list for the indexed-triangle topology: per segment
+/// i→i+1, 12 indices forming a left-half quad and a right-half quad, with no
+/// triangle crossing the stroke centerline.
+List<int> expectedIndices(int pointCount) {
+  final out = <int>[];
+  for (var i = 0; i < pointCount - 1; i++) {
+    final a = 3 * i;
+    final b = 3 * (i + 1);
+    out.addAll(<int>[
+      // Left half quad: L(a), C(a), C(b), L(b)
+      a,
+      a + 1,
+      b,
+      b + 1,
+      b,
+      a + 1,
+      // Right half quad: C(a), R(a), R(b), C(b)
+      a + 1,
+      a + 2,
+      b + 1,
+      b + 2,
+      b + 1,
+      a + 2,
+    ]);
   }
   return out;
 }
@@ -91,7 +119,7 @@ void main() {
     final width = 3.0;
     final color = ui.Color(0xFF1A2E4A).toARGB32();
 
-    test('builds the same vertices as an independent full rebuild', () {
+    test('builds the same per-vertex data as an independent full rebuild', () {
       final builder = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
       for (final point in points) {
         builder.addPoint(point);
@@ -115,6 +143,44 @@ void main() {
       }
     });
 
+    test('emits the expected indexed-triangle topology', () {
+      final builder = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
+      for (final point in points) {
+        builder.addPoint(point);
+      }
+
+      final expected = expectedIndices(points.length);
+      expect(builder.indices.length, expected.length);
+      for (var i = 0; i < expected.length; i++) {
+        expect(builder.indices[i], expected[i], reason: 'index at $i');
+      }
+    });
+
+    test('no triangle crosses the stroke centerline (no zipper on diagonals)', () {
+      final builder = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
+      for (final point in points) {
+        builder.addPoint(point);
+      }
+
+      final indices = builder.indices;
+      // Each point occupies slots 3p (L), 3p+1 (C), 3p+2 (R). In the
+      // fixed topology no triangle references both an L-slot and an R-slot;
+      // triangle strips did (C_i, R_i, L_{i+1}), causing the zipper.
+      for (var t = 0; t < indices.length; t += 3) {
+        final i0 = indices[t];
+        final i1 = indices[t + 1];
+        final i2 = indices[t + 2];
+        final hasL = (i0 % 3 == 0) || (i1 % 3 == 0) || (i2 % 3 == 0);
+        final hasR = (i0 % 3 == 2) || (i1 % 3 == 2) || (i2 % 3 == 2);
+        expect(
+          hasL && hasR,
+          isFalse,
+          reason:
+              'triangle ($i0,$i1,$i2) mixes left-edge and right-edge vertices',
+        );
+      }
+    });
+
     test('produces identical output whether points are added all at once or one by one', () {
       final a = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
       for (final point in points) {
@@ -128,6 +194,7 @@ void main() {
 
       expect(a.positions, b.positions);
       expect(a.colors, b.colors);
+      expect(a.indices, b.indices);
     });
 
     test('per-vertex alpha is zero on edges and full in the center', () {
@@ -173,13 +240,43 @@ void main() {
       expect(builder.pointCount, 5000);
       expect(builder.positions.length, 6 * 5000);
       expect(builder.colors.length, 3 * 5000);
+      expect(builder.indices.length, 12 * 4999);
+    });
+  });
+
+  group('StrokeBuilder diagonal has no alternating gaps', () {
+    // A steep diagonal exercises the old triangle-strip crossing most strongly.
+    final diagonal = <ui.Offset>[
+      for (var i = 0; i < 20; i++) ui.Offset(10.0 + i * 0.5, 10.0 + i * 4.0),
+    ];
+    final width = 3.0;
+
+    test('every triangle stays on one side of the centerline', () {
+      final builder = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
+      for (final point in diagonal) {
+        builder.addPoint(point);
+      }
+
+      final indices = builder.indices;
+      for (var t = 0; t < indices.length; t += 3) {
+        final i0 = indices[t];
+        final i1 = indices[t + 1];
+        final i2 = indices[t + 2];
+        final hasL = (i0 % 3 == 0) || (i1 % 3 == 0) || (i2 % 3 == 0);
+        final hasR = (i0 % 3 == 2) || (i1 % 3 == 2) || (i2 % 3 == 2);
+        expect(
+          hasL && hasR,
+          isFalse,
+          reason: 'diagonal triangle ($i0,$i1,$i2) crosses the centerline',
+        );
+      }
     });
   });
 }
 
 extension _StrokeBuilderAppend on StrokeBuilder {
-  void addAll(Iterable<ui.Offset> point) {
-    for (final p in point) {
+  void addAll(Iterable<ui.Offset> points) {
+    for (final p in points) {
       addPoint(p);
     }
   }

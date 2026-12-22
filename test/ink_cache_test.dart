@@ -108,5 +108,38 @@ void main() {
       expect(cache.image, isNotNull);
       cache.dispose();
     });
+
+    test(
+      'rebake of a 5000-point stroke completes without buffer overflow',
+      () async {
+        final cache = InkCache();
+        final points = <Offset>[];
+        for (var i = 0; i < 5000; i++) {
+          points.add(Offset(i * 0.02, (i * 0.015).toDouble()));
+        }
+        final longStroke = InkStroke(points: points, width: 3.0);
+
+        await cache.rebake(<InkStroke>[longStroke], size: const Size(100, 100));
+        expect(cache.image, isNotNull);
+        cache.dispose();
+      },
+    );
+
+    test('rebake after viewport resize rebakes instead of stretching', () async {
+      final cache = InkCache();
+      final s1 = stroke();
+
+      await cache.rebake(<InkStroke>[s1], size: const Size(100, 100));
+      final firstImage = cache.image;
+      expect(firstImage, isNotNull);
+
+      // Same strokes at a larger viewport must produce a larger image (rebake,
+      // not stretch).
+      await cache.rebake(<InkStroke>[s1], size: const Size(200, 200));
+      final secondImage = cache.image;
+      expect(secondImage, isNotNull);
+      expect(secondImage!.width, greaterThan(firstImage!.width));
+      cache.dispose();
+    });
   });
 }
