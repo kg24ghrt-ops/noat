@@ -1,6 +1,9 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     id("com.android.application")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
@@ -24,17 +27,40 @@ android {
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
+        // You can force the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    // Release signing reads key.properties (gitignored, never committed). On CI the
+    // file is generated from repository secrets. Locally, falls back to debug.
+    val keyFile = rootProject.file("key.properties")
+    if (keyFile.exists()) {
+        val keyProperties = Properties()
+        val stream = FileInputStream(keyFile)
+        try {
+            keyProperties.load(stream)
+        } finally {
+            stream.close()
+        }
+        signingConfigs.create("release") {
+            storeFile = file(keyProperties.getProperty("storeFile", ""))
+            storePassword = keyProperties.getProperty("storePassword", "")
+            keyAlias = keyProperties.getProperty("keyAlias", "")
+            keyPassword = keyProperties.getProperty("keyPassword", "")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (keyFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                // No release keystore present (local/dev): sign with debug so
+                // `flutter build apk --release` still works without keys.
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

@@ -162,7 +162,10 @@ class _NotebookPageState extends State<NotebookPage> {
   }
 
   void _setPaperStyle(PaperStyleConfig style) {
-    _inkCache.clear();
+    // Do NOT clear the ink cache here: finished ink is drawn on top of the
+    // paper and its pixels are independent of the paper base. Clearing it made
+    // every existing stroke invisible until the next stroke ended. Only the
+    // paper cache must be rebaked under the new style.
     _paperCache.clear(); // paper must be rebaked under the new style
     setState(() {
       _document = _document.copyWith(paperStyle: style);
