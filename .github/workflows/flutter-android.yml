@@ -98,7 +98,7 @@ jobs:
           # Never commit the keystore or its passwords to the repository.
           echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > android/noat-release.keystore
           cat > android/key.properties <<EOF
-          storeFile=android/noat-release.keystore
+          storeFile=../noat-release.keystore
           storePassword=${{ secrets.RELEASE_STORE_PASSWORD }}
           keyAlias=${{ secrets.RELEASE_KEY_ALIAS }}
           keyPassword=${{ secrets.RELEASE_KEY_PASSWORD }}
