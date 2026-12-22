@@ -75,10 +75,8 @@ class InkCache {
 
     final token = ++_token;
 
-    final dpr = ui.window.devicePixelRatio.clamp(
-      1.0,
-      4.0,
-    ); // ignore: deprecated_member_use
+    // ignore: deprecated_member_use
+    final dpr = ui.window.devicePixelRatio.clamp(1.0, 4.0);
     final renderWidth = (width * dpr).round();
     final renderHeight = (height * dpr).round();
     if (renderWidth <= 0 || renderHeight <= 0) {
