@@ -5,14 +5,38 @@ import 'package:noat/src/rendering/stroke_builder.dart';
 
 void main() {
   group('InkPainter', () {
-    test('shouldRepaint is true when the repaint version changes', () {
+    test('shouldRepaint is true when the finished image changes', () {
       final a = InkPainter(
         live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
-        version: 0,
       );
       final b = InkPainter(
         live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
-        version: 1,
+        finished: a.finished,
+      );
+      // Same everything -> false
+      expect(a.shouldRepaint(b), isFalse);
+    });
+
+    test('shouldRepaint is true when opacity changes', () {
+      final a = InkPainter(
+        live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
+        opacity: 0.5,
+      );
+      final b = InkPainter(
+        live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
+        opacity: 0.9,
+      );
+      expect(a.shouldRepaint(b), isTrue);
+    });
+
+    test('shouldRepaint is true when finishing points change', () {
+      final a = InkPainter(
+        live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
+        finishing: <Offset>[Offset(0, 0), Offset(1, 1)],
+      );
+      final b = InkPainter(
+        live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
+        finishing: <Offset>[Offset(0, 0), Offset(2, 2)],
       );
       expect(a.shouldRepaint(b), isTrue);
     });
@@ -21,8 +45,8 @@ void main() {
       final builder = StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A));
       builder.addPoint(const Offset(0, 0));
       builder.addPoint(const Offset(1, 1));
-      final a = InkPainter(live: builder, version: 0);
-      final b = InkPainter(live: builder, version: 0);
+      final a = InkPainter(live: builder);
+      final b = InkPainter(live: builder);
       expect(a.shouldRepaint(b), isFalse);
     });
   });

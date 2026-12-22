@@ -89,12 +89,12 @@ class StrokeBuilder {
     final needPositions = 6 * n;
     final needColors = 3 * n;
     if (_positions.length < needPositions) {
-      final cap = (needPositions * 2).clamp(needPositions, 256);
+      final cap = needPositions * 2;
       final copy = Float32List(cap)..setRange(0, _positions.length, _positions);
       _positions = copy;
     }
     if (_colors.length < needColors) {
-      final cap = (needColors * 2).clamp(needColors, 128);
+      final cap = needColors * 2;
       final copy = Int32List(cap)..setRange(0, _colors.length, _colors);
       _colors = copy;
     }

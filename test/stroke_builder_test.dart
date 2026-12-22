@@ -163,6 +163,17 @@ void main() {
       builder.addAll(points.take(2));
       expect(builder.pointCount, 2);
     });
+
+    test('grows buffers past 256 positions without clamp failure (5000 points)', () {
+      final builder = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
+      // 5000 points => 30000 position entries, well past the old 256-entry cap.
+      for (var i = 0; i < 5000; i++) {
+        builder.addPoint(ui.Offset(i.toDouble(), (i * 0.7).toDouble()));
+      }
+      expect(builder.pointCount, 5000);
+      expect(builder.positions.length, 6 * 5000);
+      expect(builder.colors.length, 3 * 5000);
+    });
   });
 }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
@@ -8,6 +9,7 @@ import '../../rendering/ink_cache.dart';
 import '../../rendering/ink_painter.dart';
 import '../../rendering/paper_cache.dart';
 import '../../rendering/paper_painter.dart';
+import '../../rendering/perf_hud.dart';
 import '../../rendering/paper_shader.dart';
 import '../../rendering/stroke_builder.dart';
 import '../../storage/document_store.dart';
@@ -29,6 +31,10 @@ class NotebookPage extends StatefulWidget {
 }
 
 class _NotebookPageState extends State<NotebookPage> {
+  /// Whether the frame-timing HUD and Benchmark button are enabled
+  /// (`--dart-define=PERF_HUD=true`).
+  static const bool _perfHud = bool.fromEnvironment('PERF_HUD');
+
   final PaperShader _paperShader = PaperShader();
   final DocumentStore _store = DocumentStore();
   final InkCache _inkCache = InkCache();
@@ -51,13 +57,28 @@ class _NotebookPageState extends State<NotebookPage> {
   /// the finishing list is mutated so the ink layer repaints.
   final ValueNotifier<int> _liveVersion = ValueNotifier<int>(0);
 
+  /// Monotonically increasing bake token; unique per [_endStroke] so a
+  /// discarded bake cannot clear a newer stroke's finishing stand-in.
+  int _bakeToken = 0;
+
   /// The just-ended stroke's points, still drawn while its bake is in flight so
-  /// there is no visible gap when a stroke ends. Removed in the same setState
-  /// that picks up the new baked image.
+  /// there is no visible gap when a stroke ends. Removed only when the bake
+  /// that consumes these points is actually installed.
   List<ui.Offset>? _finishingPoints;
+
+  /// The bake token that [_finishingPoints] belongs to. A discarded bake must
+  /// not clear a newer stroke's stand-in.
+  int _finishingToken = 0;
+
+  /// Logical viewport size the ink cache image was last baked for, used to
+  /// detect size changes (rotation/resize) that require a rebake instead of
+  /// stretching a stale image.
+  Size? _inkCacheSize;
 
   bool _isSaving = false;
   bool _paperBaking = false;
+  bool _inkRebaking = false;
+  bool _isBenchmarking = false;
 
   @override
   void initState() {
@@ -122,6 +143,60 @@ class _NotebookPageState extends State<NotebookPage> {
     }
   }
 
+  /// Replays a fixed, seeded set of strokes so frame timings can be compared
+  /// across runs: empty page, 100 points, 500 points, one very long stroke.
+  ///
+  /// Only meaningful on a real device with `--dart-define=PERF_HUD=true`.
+  Future<void> _runBenchmark() async {
+    if (_isBenchmarking) {
+      return;
+    }
+    setState(() => _isBenchmarking = true);
+    final size = _lastSize;
+    final random = Random(42); // fixed seed for reproducible replays
+
+    Future<void> waitFrame() =>
+        Future.delayed(const Duration(milliseconds: 400));
+
+    Future<void> replayStroke(
+      int pointCount,
+      Offset origin,
+      double stepX,
+      double jitterY,
+    ) async {
+      _startStroke(origin, size);
+      for (var i = 0; i < pointCount; i++) {
+        _addPoint(
+          Offset(
+            origin.dx + i * stepX,
+            origin.dy + (random.nextDouble() - 0.5) * jitterY,
+          ),
+          size,
+        );
+      }
+      await _endStroke();
+      await waitFrame();
+    }
+
+    try {
+      // Empty page: settle with no strokes.
+      await waitFrame();
+
+      // 100-point stroke.
+      await replayStroke(100, const Offset(50, 300), 2.0, 5.0);
+
+      // 500-point stroke.
+      await replayStroke(500, const Offset(50, 400), 1.0, 3.0);
+
+      // One very long stroke (2000 points).
+      await replayStroke(2000, const Offset(50, 500), 0.5, 2.0);
+    } finally {
+      if (mounted) {
+        setState(() => _isBenchmarking = false);
+      }
+    }
+  }
+
   void _startStroke(ui.Offset point, Size pageSize) {
     _liveBuilder.reset();
     _liveBuilder.addPoint(point.clampToPage(pageSize));
@@ -133,7 +208,7 @@ class _NotebookPageState extends State<NotebookPage> {
     _liveVersion.value++;
   }
 
-  void _endStroke() async {
+  Future<void> _endStroke() async {
     final points = List<ui.Offset>.unmodifiable(_liveBuilder.points);
     _liveBuilder.reset();
     _liveVersion.value++;
@@ -147,11 +222,13 @@ class _NotebookPageState extends State<NotebookPage> {
       width: AppConstants.defaultInkWidth,
       color: AppConstants.defaultInkColor,
     );
+    final token = ++_bakeToken;
     setState(() {
       _document = _document.withStroke(stroke);
       // Keep the finished stroke's points drawn while the bake is in flight so
       // there is no gap or flicker when the stroke ends.
       _finishingPoints = points;
+      _finishingToken = token;
     });
     // Bake the finished strokes into the cached image so they are never
     // redrawn per pointer move. Only the not-yet-baked strokes are composited
@@ -160,9 +237,14 @@ class _NotebookPageState extends State<NotebookPage> {
     await _inkCache.rebake(_document.strokes, size: _lastSize);
     if (mounted) {
       setState(() {
-        // Remove the finishing stroke in the same setState that installs the
-        // new image; it is now part of the baked cache.
-        _finishingPoints = null;
+        // Remove the finishing stroke only if this bake was actually installed.
+        // A stale/discarded bake must not remove a newer stroke's stand-in.
+        if (token == _finishingToken) {
+          _finishingPoints = null;
+        }
+        // Track the size the cache image was baked at so rotation/resize can
+        // trigger a rebake instead of stretching a stale image.
+        _inkCacheSize = _lastSize;
       });
     }
     _persist();
@@ -174,6 +256,8 @@ class _NotebookPageState extends State<NotebookPage> {
   void _clear() {
     _liveBuilder.reset();
     _finishingPoints = null;
+    _finishingToken = 0;
+    _inkCacheSize = null;
     _liveVersion.value++;
     _inkCache.clear();
     setState(() {
@@ -199,6 +283,24 @@ class _NotebookPageState extends State<NotebookPage> {
     final size = MediaQuery.sizeOf(context);
     _lastSize = size;
 
+    // Rebind the ink cache when the viewport size changes (rotation/resize)
+    // instead of stretching a stale baked image. A full rebake is forced at
+    // the new logical size.
+    if (_inkCache.image != null &&
+        _inkCacheSize != null &&
+        _inkCacheSize != size &&
+        !_inkRebaking) {
+      _inkRebaking = true;
+      _inkCache.rebake(_document.strokes, size: size).then((_) {
+        if (mounted) {
+          setState(() {
+            _inkRebaking = false;
+            _inkCacheSize = size;
+          });
+        }
+      });
+    }
+
     // Bake the paper shader to an image once it is ready; rebakes only when
     // style/viewport change. The shader does not re-run every frame.
     if (_paperShader.isReady && _paperCache.image == null && !_paperBaking) {
@@ -218,6 +320,12 @@ class _NotebookPageState extends State<NotebookPage> {
             tooltip: 'Clear page',
             onPressed: _isSaving ? null : _clear,
           ),
+          if (_perfHud)
+            IconButton(
+              icon: const Icon(Icons.timeline),
+              tooltip: 'Benchmark',
+              onPressed: _isSaving || _isBenchmarking ? null : _runBenchmark,
+            ),
         ],
       ),
       body: GestureDetector(
@@ -239,23 +347,18 @@ class _NotebookPageState extends State<NotebookPage> {
               ),
             ),
             // Ink layer: finished strokes cached as a single image; only the
-            // live stroke is re-issued per pointer move. A fresh repaint
-            // boundary per version re-rasterizes the ink layer cheaply
-            // (one image draw plus the live stroke) without rebuilding the
-            // rest of the page.
-            ValueListenableBuilder<int>(
-              valueListenable: _liveVersion,
-              builder: (_, version, _) => RepaintBoundary(
-                key: ValueKey<int>(version),
-                child: CustomPaint(
-                  size: size,
-                  painter: InkPainter(
-                    finished: _inkCache.image,
-                    live: _liveBuilder,
-                    finishing: _finishingPoints,
-                    opacity: AppConstants.defaultInkOpacity,
-                    version: version,
-                  ),
+            // live stroke is re-issued per pointer move. The painter repaints
+            // via [repaint] when [_liveVersion] changes, without rebuilding
+            // the widget tree per move.
+            RepaintBoundary(
+              child: CustomPaint(
+                size: size,
+                painter: InkPainter(
+                  finished: _inkCache.image,
+                  live: _liveBuilder,
+                  finishing: _finishingPoints,
+                  opacity: AppConstants.defaultInkOpacity,
+                  repaint: _liveVersion,
                 ),
               ),
             ),
@@ -276,6 +379,8 @@ class _NotebookPageState extends State<NotebookPage> {
                   ),
                 ),
               ),
+            // Frame-timing HUD (PERF_HUD builds only).
+            if (_perfHud) const PerfHud(),
           ],
         ),
       ),

@@ -21,3 +21,4 @@ flutter:
 
   shaders:
     - shaders/notebook_paper.frag
+    - shaders/ink.frag

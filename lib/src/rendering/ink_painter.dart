@@ -21,11 +21,14 @@ import 'stroke_builder.dart';
 /// While a finished stroke is being baked into the cache, its points are kept
 /// in [finishing] and still drawn, so there is no gap or flicker when the stroke
 /// ends. [finishing] is removed once the baked image is installed.
+///
+/// The [repaint] Listenable drives repaints (typically a ValueNotifier that
+/// changes on pointer move), avoiding widget-tree rebuilds per move.
 class InkPainter extends CustomPainter {
   /// Pre-baked image of finished strokes, or null if none.
   final ui.Image? finished;
 
-  /// Incremental builder for the live stroke (mutated in place; [version]
+  /// Incremental builder for the live stroke (mutated in place; [repaint]
   /// drives repaints).
   final StrokeBuilder live;
 
@@ -35,16 +38,12 @@ class InkPainter extends CustomPainter {
 
   final double opacity;
 
-  /// Monotonically increasing repaint token; changes whenever the live stroke or
-  /// the finishing list is mutated so the ink layer repaints.
-  final int version;
-
   InkPainter({
     this.finished,
     required this.live,
     this.finishing,
     this.opacity = 0.9,
-    this.version = 0,
+    super.repaint,
   });
 
   @override
@@ -101,7 +100,6 @@ class InkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant InkPainter old) =>
-      old.version != version ||
       old.finished != finished ||
       old.finishing != finishing ||
       old.opacity != opacity;
