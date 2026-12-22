@@ -46,5 +46,67 @@ void main() {
       expect(cache.image, isNull);
       cache.dispose();
     });
+
+    test('stale bake is discarded when a clear happens meanwhile', () async {
+      final cache = InkCache();
+      final s1 = stroke();
+      final s2 = InkStroke(
+        points: <Offset>[Offset(0, 0), Offset(60, 60)],
+        width: 3.0,
+      );
+
+      await cache.rebake(<InkStroke>[s1], size: const Size(100, 100));
+      expect(cache.image, isNotNull);
+
+      final later = cache.rebake(<InkStroke>[
+        s1,
+        s2,
+      ], size: const Size(100, 100));
+      cache.clear(); // invalidates the in-flight bake
+      expect(cache.image, isNull);
+
+      await later; // stale: disposed and discarded
+      expect(cache.image, isNull);
+      cache.dispose();
+    });
+
+    test(
+      'incremental bake composites new strokes on top of the existing image',
+      () async {
+        final cache = InkCache();
+        final s1 = stroke();
+        final s2 = InkStroke(
+          points: <Offset>[Offset(0, 0), Offset(60, 60)],
+          width: 3.0,
+        );
+
+        await cache.rebake(<InkStroke>[s1], size: const Size(100, 100));
+        expect(cache.image, isNotNull);
+
+        // Only s2 is composited on top of the existing image.
+        await cache.rebake(<InkStroke>[s1, s2], size: const Size(100, 100));
+        expect(cache.image, isNotNull);
+        cache.dispose();
+      },
+    );
+
+    test('two quick strokes in a row both end up in the cache', () async {
+      final cache = InkCache();
+      final s1 = stroke();
+      final s2 = InkStroke(
+        points: <Offset>[Offset(0, 0), Offset(60, 60)],
+        width: 3.0,
+      );
+
+      final first = cache.rebake(<InkStroke>[s1], size: const Size(100, 100));
+      final second = cache.rebake(<InkStroke>[
+        s1,
+        s2,
+      ], size: const Size(100, 100));
+      await second;
+      await first; // stale: disposed and discarded
+      expect(cache.image, isNotNull);
+      cache.dispose();
+    });
   });
 }

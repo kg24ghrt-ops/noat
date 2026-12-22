@@ -9,6 +9,7 @@ import '../../rendering/ink_painter.dart';
 import '../../rendering/paper_cache.dart';
 import '../../rendering/paper_painter.dart';
 import '../../rendering/paper_shader.dart';
+import '../../rendering/stroke_builder.dart';
 import '../../storage/document_store.dart';
 import '../notebook/document.dart';
 import '../notebook/paper_style.dart';
@@ -38,10 +39,22 @@ class _NotebookPageState extends State<NotebookPage> {
     paperStyle: PaperStyles.b5Ruled(),
   );
 
-  /// Live stroke points being drawn right now. Mutated in place (no list copy
+  /// Incremental builder for the live stroke. Mutated in place (no list copy
   /// per pointer move); [_liveVersion] drives repaints.
-  final List<ui.Offset> _livePoints = <ui.Offset>[];
+  final StrokeBuilder _liveBuilder = StrokeBuilder(
+    width: AppConstants.defaultInkWidth,
+    color: AppConstants.defaultInkColor,
+    opacity: AppConstants.defaultInkOpacity,
+  );
+
+  /// Monotonically increasing repaint token; changes whenever the live stroke or
+  /// the finishing list is mutated so the ink layer repaints.
   final ValueNotifier<int> _liveVersion = ValueNotifier<int>(0);
+
+  /// The just-ended stroke's points, still drawn while its bake is in flight so
+  /// there is no visible gap when a stroke ends. Removed in the same setState
+  /// that picks up the new baked image.
+  List<ui.Offset>? _finishingPoints;
 
   bool _isSaving = false;
   bool _paperBaking = false;
@@ -110,20 +123,19 @@ class _NotebookPageState extends State<NotebookPage> {
   }
 
   void _startStroke(ui.Offset point, Size pageSize) {
-    _livePoints
-      ..clear()
-      ..add(point.clampToPage(pageSize));
+    _liveBuilder.reset();
+    _liveBuilder.addPoint(point.clampToPage(pageSize));
     _liveVersion.value++;
   }
 
   void _addPoint(ui.Offset point, Size pageSize) {
-    _livePoints.add(point.clampToPage(pageSize));
+    _liveBuilder.addPoint(point.clampToPage(pageSize));
     _liveVersion.value++;
   }
 
   void _endStroke() async {
-    final points = List<ui.Offset>.unmodifiable(_livePoints);
-    _livePoints.clear();
+    final points = List<ui.Offset>.unmodifiable(_liveBuilder.points);
+    _liveBuilder.reset();
     _liveVersion.value++;
 
     if (points.length < 2) {
@@ -137,13 +149,21 @@ class _NotebookPageState extends State<NotebookPage> {
     );
     setState(() {
       _document = _document.withStroke(stroke);
+      // Keep the finished stroke's points drawn while the bake is in flight so
+      // there is no gap or flicker when the stroke ends.
+      _finishingPoints = points;
     });
     // Bake the finished strokes into the cached image so they are never
-    // redrawn per pointer move. Runs after the UI rebuild so drawing stays
+    // redrawn per pointer move. Only the not-yet-baked strokes are composited
+    // on top of the existing image. Runs after the UI rebuild so drawing stays
     // smooth; the next frame picks up the new image.
     await _inkCache.rebake(_document.strokes, size: _lastSize);
     if (mounted) {
-      setState(() {}); // Pick up the new cached image.
+      setState(() {
+        // Remove the finishing stroke in the same setState that installs the
+        // new image; it is now part of the baked cache.
+        _finishingPoints = null;
+      });
     }
     _persist();
   }
@@ -152,7 +172,8 @@ class _NotebookPageState extends State<NotebookPage> {
   Size _lastSize = Size.zero;
 
   void _clear() {
-    _livePoints.clear();
+    _liveBuilder.reset();
+    _finishingPoints = null;
     _liveVersion.value++;
     _inkCache.clear();
     setState(() {
@@ -230,7 +251,8 @@ class _NotebookPageState extends State<NotebookPage> {
                   size: size,
                   painter: InkPainter(
                     finished: _inkCache.image,
-                    current: _livePoints,
+                    live: _liveBuilder,
+                    finishing: _finishingPoints,
                     opacity: AppConstants.defaultInkOpacity,
                     version: version,
                   ),
