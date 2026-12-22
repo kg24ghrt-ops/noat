@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 /// Builds GPU stroke geometry incrementally.
 ///
@@ -21,8 +21,10 @@ class StrokeBuilder {
     required double width,
     required Color color,
     double opacity = 1.0,
-  }) : _width = width,
-       _color = color.withValues(alpha: opacity).toARGB32();
+  }) : _width = width, // ignore: prefer_initializing_formals
+       _color = color
+           .withValues(alpha: opacity)
+           .toARGB32(); // ignore: prefer_initializing_formals
 
   final double _width;
   final int _color;

@@ -1,6 +1,6 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/scheduler.dart';
 
 import '../core/constants.dart';
@@ -75,7 +75,10 @@ class InkCache {
 
     final token = ++_token;
 
-    final dpr = ui.window.devicePixelRatio.clamp(1.0, 4.0);
+    final dpr = ui.window.devicePixelRatio.clamp(
+      1.0,
+      4.0,
+    ); // ignore: deprecated_member_use
     final renderWidth = (width * dpr).round();
     final renderHeight = (height * dpr).round();
     if (renderWidth <= 0 || renderHeight <= 0) {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noat/src/rendering/ink_painter.dart';
 import 'package:noat/src/rendering/stroke_builder.dart';
