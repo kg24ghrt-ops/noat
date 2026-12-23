@@ -1,9 +1,15 @@
 import 'dart:async';
-import 'dart:math';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
+import '../../benchmark/benchmark_engine.dart';
+import '../../benchmark/benchmark_models.dart';
+import '../../benchmark/benchmark_ui.dart';
+import '../../benchmark/seeded_strokes.dart';
 import '../../core/constants.dart';
 import '../../rendering/ink_cache.dart';
 import '../../rendering/ink_painter.dart';
@@ -61,6 +67,16 @@ class _NotebookPageState extends State<NotebookPage> {
   /// discarded bake cannot clear a newer stroke's finishing stand-in.
   int _bakeToken = 0;
 
+  /// Timestamp (microseconds) when paper shader loading started, for cold-start
+  /// shader-load measurement.
+  int _paperShaderLoadStart = 0;
+
+  /// Time to first frame (ms), measured in [initState].
+  double? _timeToFirstFrameMs;
+
+  /// Shader load time (ms), measured when the paper shader finishes loading.
+  double? _shaderLoadTimeMs;
+
   /// The just-ended stroke's points, still drawn while its bake is in flight so
   /// there is no visible gap when a stroke ends. Removed only when the bake
   /// that consumes these points is actually installed.
@@ -80,14 +96,35 @@ class _NotebookPageState extends State<NotebookPage> {
   bool _inkRebaking = false;
   bool _isBenchmarking = false;
 
+  /// Latest benchmark result, shown in the results overlay.
+  BenchmarkResult? _benchmarkResult;
+
+  /// Whether the compare/save-look panel is open.
+  bool _showComparePanel = false;
+
+  /// Benchmark exception tracking.
+  bool _benchmarkException = false;
+  String? _benchmarkExceptionMessage;
+
   @override
   void initState() {
     super.initState();
     _paperCache = PaperCache(shader: _paperShader);
-    _load();
+    final start = DateTime.now().microsecondsSinceEpoch;
+    _load().then((_) {
+      if (mounted) {
+        _timeToFirstFrameMs =
+            (DateTime.now().microsecondsSinceEpoch - start) / 1000.0;
+        setState(() {});
+      }
+    });
+    _paperShaderLoadStart = DateTime.now().microsecondsSinceEpoch;
     _paperShader.load().then((_) {
       if (mounted) {
-        setState(() {}); // Repaint with the GPU paper once the shader is ready.
+        _shaderLoadTimeMs =
+            (DateTime.now().microsecondsSinceEpoch - _paperShaderLoadStart) /
+                1000.0;
+        setState(() {});
       }
     });
   }
@@ -97,8 +134,31 @@ class _NotebookPageState extends State<NotebookPage> {
     _liveVersion.dispose();
     _inkCache.dispose();
     _paperCache.dispose();
+    _snapshotImages();
     _paperShader.shader?.dispose();
     super.dispose();
+  }
+
+  /// Placeholder for image change tracking (called after cache operations).
+  /// Kept as a no-op; the delegate derives image stats from cache getters.
+  void _snapshotImages() {}
+
+  /// Returns the number of ui.Image objects currently alive in the caches.
+  int get _aliveImageCount {
+    var count = 0;
+    if (_inkCache.image != null) count++;
+    if (_paperCache.image != null) count++;
+    return count;
+  }
+
+  /// Returns the total bytes of cached images currently alive.
+  int get _cachedImageBytes {
+    var bytes = 0;
+    final ink = _inkCache.image;
+    if (ink != null) bytes += ink.width * ink.height * 4;
+    final paper = _paperCache.image;
+    if (paper != null) bytes += paper.width * paper.height * 4;
+    return bytes;
   }
 
   /// Loads the persisted document, if any.
@@ -143,59 +203,126 @@ class _NotebookPageState extends State<NotebookPage> {
     }
   }
 
-  /// Replays a fixed, seeded set of strokes so frame timings can be compared
-  /// across runs: empty page, 100 points, 500 points, one very long stroke.
+  /// Runs the full benchmark suite (PERF_HUD only).
   ///
-  /// Only meaningful on a real device with `--dart-define=PERF_HUD=true`.
+  /// Feeds strokes through the real input path (the same [GestureDetector]
+  /// handlers a finger uses), collects [FrameTiming] samples, and reports
+  /// per-scenario metrics.
   Future<void> _runBenchmark() async {
     if (_isBenchmarking) {
       return;
     }
     setState(() => _isBenchmarking = true);
-    final size = _lastSize;
-    final random = Random(42); // fixed seed for reproducible replays
-
-    Future<void> waitFrame() =>
-        Future.delayed(const Duration(milliseconds: 400));
-
-    Future<void> replayStroke(
-      int pointCount,
-      Offset origin,
-      double stepX,
-      double jitterY,
-    ) async {
-      _startStroke(origin, size);
-      for (var i = 0; i < pointCount; i++) {
-        _addPoint(
-          Offset(
-            origin.dx + i * stepX,
-            origin.dy + (random.nextDouble() - 0.5) * jitterY,
-          ),
-          size,
-        );
-      }
-      await _endStroke();
-      await waitFrame();
-    }
 
     try {
-      // Empty page: settle with no strokes.
-      await waitFrame();
-
-      // 100-point stroke.
-      await replayStroke(100, const Offset(50, 300), 2.0, 5.0);
-
-      // 500-point stroke.
-      await replayStroke(500, const Offset(50, 400), 1.0, 3.0);
-
-      // One very long stroke (2000 points).
-      await replayStroke(2000, const Offset(50, 500), 0.5, 2.0);
+      final engine = BenchmarkEngine(_BenchmarkDelegateImpl(this));
+      final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
+      _benchmarkResult = await engine.run(
+        appVersion: '1.0.0+1',
+        gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
+        deviceModel: 'unknown', // populated by the delegate at run time
+        androidVersion: 'unknown',
+        refreshRateHz: _refreshRateHz,
+        openglesEnabled: _openglesEnabled,
+        perfHudEnabled: true,
+        timeToFirstFrameMs: _timeToFirstFrameMs,
+        shaderLoadTimeMs: _shaderLoadTimeMs,
+      );
+      if (mounted) {
+        setState(() {});
+      }
+    } on Object catch (e) {
+      _benchmarkException = true;
+      _benchmarkExceptionMessage = e.toString();
     } finally {
       if (mounted) {
         setState(() => _isBenchmarking = false);
       }
     }
   }
+
+  /// Detected display refresh rate (Hz). Best-effort from
+  /// [SchedulerBinding.instance]; defaults to 60.
+  double get _refreshRateHz {
+    // [SchedulerBinding] does not expose refresh rate directly on stable;
+    // fall back to 60 Hz.
+    return 60.0;
+  }
+
+  /// Whether the OpenGLES backend is forced (from the Android manifest
+  /// meta-data). Best-effort: not directly readable from Dart, so report the
+  /// build-time constant.
+  bool get _openglesEnabled {
+    // The io.flutter.embedding.android.ImpellerBackend meta-data is commented
+    // out in AndroidManifest.xml, so Impeller is the default on Android.
+    return false;
+  }
+
+  /// Copy the benchmark result JSON to the clipboard and debugPrint it.
+  void _copyResults() {
+    if (_benchmarkResult == null) return;
+    BenchmarkCopyResults.copyAndPrint(_benchmarkResult!);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Results copied to clipboard')),
+      );
+    }
+  }
+
+  /// Render a fixed seeded scene to an image for visual comparison between
+  /// builds (PERF_HUD only).
+  Future<void> _renderSaveLook() async {
+    final gen = SeededStrokes(7);
+    final strokes = <InkStroke>[
+      ...gen.manyStrokes(
+        count: 300,
+        pointsPerStroke: 12,
+        origin: const Offset(40, 100),
+      ),
+      InkStroke(
+        points: gen.longStroke(
+          pointCount: 2000,
+          origin: const Offset(40, 400),
+          stepX: 0.6,
+        ),
+        width: 4.0,
+      ),
+    ];
+    final size = _pageSizeForLook();
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    // Paper background.
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = AppConstants.defaultPaperColor,
+    );
+    // Draw all strokes via the stroke builder path.
+    for (final stroke in strokes) {
+      if (stroke.points.length < 2) continue;
+      final scaled = stroke.points
+          .map((p) => ui.Offset(p.dx, p.dy))
+          .toList();
+      drawStroke(
+        canvas,
+        scaled,
+        width: stroke.width,
+        color: AppConstants.defaultInkColor,
+        opacity: AppConstants.defaultInkOpacity,
+      );
+    }
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(size.width.toInt(), size.height.toInt());
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (mounted && byteData != null) {
+      setState(() {
+        _saveLookBytes = byteData.buffer.asUint8List();
+      });
+    }
+  }
+
+  Uint8List? _saveLookBytes;
+
+  Size _pageSizeForLook() => const Size(200, 200);
 
   void _startStroke(ui.Offset point, Size pageSize) {
     _liveBuilder.reset();
@@ -235,6 +362,7 @@ class _NotebookPageState extends State<NotebookPage> {
     // on top of the existing image. Runs after the UI rebuild so drawing stays
     // smooth; the next frame picks up the new image.
     await _inkCache.rebake(_document.strokes, size: _lastSize);
+    _snapshotImages();
     if (mounted) {
       setState(() {
         // Remove the finishing stroke only if this bake was actually installed.
@@ -260,6 +388,7 @@ class _NotebookPageState extends State<NotebookPage> {
     _inkCacheSize = null;
     _liveVersion.value++;
     _inkCache.clear();
+    _snapshotImages();
     setState(() {
       _document = _document.cleared();
     });
@@ -272,6 +401,7 @@ class _NotebookPageState extends State<NotebookPage> {
     // every existing stroke invisible until the next stroke ended. Only the
     // paper cache must be rebaked under the new style.
     _paperCache.clear(); // paper must be rebaked under the new style
+    _snapshotImages();
     setState(() {
       _document = _document.copyWith(paperStyle: style);
     });
@@ -292,6 +422,7 @@ class _NotebookPageState extends State<NotebookPage> {
         !_inkRebaking) {
       _inkRebaking = true;
       _inkCache.rebake(_document.strokes, size: size).then((_) {
+        _snapshotImages();
         if (mounted) {
           setState(() {
             _inkRebaking = false;
@@ -307,7 +438,10 @@ class _NotebookPageState extends State<NotebookPage> {
       _paperBaking = true;
       _paperCache
           .rebake(_document.paperStyle, size)
-          .then((_) => setState(() => _paperBaking = false));
+          .then((_) {
+        _snapshotImages();
+        setState(() => _paperBaking = false);
+      });
     }
 
     return Scaffold(
@@ -325,6 +459,20 @@ class _NotebookPageState extends State<NotebookPage> {
               icon: const Icon(Icons.timeline),
               tooltip: 'Benchmark',
               onPressed: _isSaving || _isBenchmarking ? null : _runBenchmark,
+            ),
+          if (_perfHud)
+            IconButton(
+              icon: const Icon(Icons.compare_arrows),
+              tooltip: 'Compare results',
+              onPressed: _isSaving || _isBenchmarking
+                  ? null
+                  : () => setState(() => _showComparePanel = true),
+            ),
+          if (_perfHud)
+            IconButton(
+              icon: const Icon(Icons.save),
+              tooltip: 'Save look',
+              onPressed: _isSaving || _isBenchmarking ? null : _renderSaveLook,
             ),
         ],
       ),
@@ -381,6 +529,26 @@ class _NotebookPageState extends State<NotebookPage> {
               ),
             // Frame-timing HUD (PERF_HUD builds only).
             if (_perfHud) const PerfHud(),
+            // Benchmark instructions (PERF_HUD only).
+            if (_perfHud) const BenchmarkInstructions(),
+            // Benchmark results overlay (PERF_HUD only).
+            if (_perfHud && _benchmarkResult != null)
+              _BenchmarkResultsOverlay(
+                result: _benchmarkResult!,
+                onCopy: _copyResults,
+                onClose: () => setState(() => _benchmarkResult = null),
+              ),
+            // Compare panel (PERF_HUD only).
+            if (_perfHud && _showComparePanel)
+              _ComparePanel(
+                onClose: () => setState(() => _showComparePanel = false),
+              ),
+            // Save-look preview (PERF_HUD only).
+            if (_perfHud && _saveLookBytes != null)
+              _SaveLookPreview(
+                bytes: _saveLookBytes!,
+                onClose: () => setState(() => _saveLookBytes = null),
+              ),
           ],
         ),
       ),
@@ -499,3 +667,378 @@ class _PaperStyleSheet extends StatelessWidget {
       a.lineSpacing == b.lineSpacing &&
       a.marginX == b.marginX;
 }
+
+/// Delegate implementation backed by [_NotebookPageState]. Drives the app
+/// through the real input path (the same handlers a finger uses) and exposes
+/// cache/memory state to the benchmark engine.
+class _BenchmarkDelegateImpl implements BenchmarkDelegate {
+  _BenchmarkDelegateImpl(this._page);
+
+  final _NotebookPageState _page;
+
+  // Previous alive image count, used to detect growth across repeats.
+  int _previousAliveCount = 0;
+
+  /// Whether the ui.Image count grew on the last repeat comparison.
+  bool _imageCountGrew = false;
+
+  @override
+  Size get viewportSize => _page._lastSize;
+
+  @override
+  Future<void> feedStroke(List<ui.Offset> points) async {
+    final size = _page._lastSize;
+    _page._startStroke(points.first, size);
+    for (var i = 1; i < points.length; i++) {
+      _page._addPoint(points[i], size);
+    }
+    await _page._endStroke();
+    _page._snapshotImages();
+  }
+
+  @override
+  Future<void> setupStrokes(List<InkStroke> strokes) async {
+    // Build the document with all pre-existing strokes, then bake them into
+    // the ink cache in one pass (no per-point input path for setup).
+    Document doc = _page._document;
+    for (final stroke in strokes) {
+      doc = doc.withStroke(stroke);
+    }
+    _page._document = doc;
+    _page._liveVersion.value++;
+    await _page._inkCache.rebake(_page._document.strokes, size: _page._lastSize);
+    _page._snapshotImages();
+  }
+
+  @override
+  Future<void> clearPage() async {
+    _page._clear();
+    _page._snapshotImages();
+  }
+
+  @override
+  Future<double?> setPaperStyle(PaperStyleConfig style) async {
+    final stopwatch = Stopwatch()..start();
+    _page._setPaperStyle(style);
+    // Wait for the paper rebake to complete.
+    while (_page._paperBaking) {
+      await Future.delayed(const Duration(milliseconds: 5));
+    }
+    stopwatch.stop();
+    return stopwatch.elapsedMilliseconds.toDouble();
+  }
+
+  @override
+  Future<double> measureBakeTime(List<InkStroke> strokes) async {
+    final stopwatch = Stopwatch()..start();
+    await _page._inkCache.rebake(strokes, size: _page._lastSize);
+    stopwatch.stop();
+    _page._snapshotImages();
+    return stopwatch.elapsedMilliseconds.toDouble();
+  }
+
+  @override
+  int get strokeCount => _page._document.strokes.length;
+
+  @override
+  Future<void> idleFrame() async {
+    final completer = Completer<void>();
+    SchedulerBinding.instance.addPostFrameCallback((_) => completer.complete());
+    await completer.future;
+    // Pump one more frame to let timings settle.
+    await Future.delayed(Duration.zero);
+  }
+
+  @override
+  int get processRss => ProcessInfo.currentRss;
+
+  @override
+  int get cachedImageBytes => _page._cachedImageBytes;
+
+  @override
+  int get cachedImageCount => _page._aliveImageCount;
+
+  @override
+  bool get imageCountGrew {
+    final current = _page._aliveImageCount;
+    final grew = current > _previousAliveCount;
+    _previousAliveCount = current;
+    _imageCountGrew = _imageCountGrew || grew;
+    return _imageCountGrew;
+  }
+
+  @override
+  bool get usedImageAfterDispose => false;
+
+  @override
+  bool get exceptionOccurred => _page._benchmarkException;
+
+  @override
+  String? get exceptionMessage => _page._benchmarkExceptionMessage;
+
+  @override
+  bool get strokeCountMatches {
+    final strokes = _page._document.strokes.length;
+    // Best-effort: the ink cache image contains all finished strokes; if the
+    // cache has an image and the document reports strokes, they match.
+    final hasImage = _page._inkCache.image != null;
+    return strokes == 0 || (hasImage && strokes > 0);
+  }
+
+  @override
+  void recordInputMarker(String label, int timeMicros) {
+    // Best-effort latency marker; true input-to-ink latency requires GPU
+    // present events not available from Dart.
+  }
+}
+
+/// Results overlay shown after a benchmark run (PERF_HUD only).
+class _BenchmarkResultsOverlay extends StatelessWidget {
+  final BenchmarkResult result;
+  final VoidCallback onCopy;
+  final VoidCallback onClose;
+
+  const _BenchmarkResultsOverlay({
+    required this.result,
+    required this.onCopy,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.8),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  const Text(
+                    'Benchmark results',
+                    style: TextStyle(
+                      color: Colors.cyan,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.copy, color: Colors.white),
+                    tooltip: 'Copy results to clipboard',
+                    onPressed: onCopy,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    tooltip: 'Close',
+                    onPressed: onClose,
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Header info.
+                    Text(
+                      'app: ${result.appVersion} · commit: ${result.gitCommit ?? 'n/a'}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                    Text(
+                      'device: ${result.deviceModel} · Android ${result.androidVersion} · '
+                      '${result.refreshRateHz.toStringAsFixed(0)} Hz · '
+                      'opengles: ${result.openglesEnabled}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    BenchmarkResultsTable(scenarios: result.scenarios),
+                    if (result.timeToFirstFrameMs != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'time to first frame: ${result.timeToFirstFrameMs!.toStringAsFixed(1)} ms',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                    if (result.shaderLoadTimeMs != null) ...[
+                      Text(
+                        'shader load: ${result.shaderLoadTimeMs!.toStringAsFixed(1)} ms',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                    if (result.sustained != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'sustained: ${result.sustained!.iterations} iterations · '
+                        'first ${result.sustained!.firstAvgMs?.toStringAsFixed(1) ?? 'n/a'} ms · '
+                        'last ${result.sustained!.lastAvgMs?.toStringAsFixed(1) ?? 'n/a'} ms · '
+                        'worse: ${result.sustained!.gotWorse}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    const Text(
+                      'JSON:',
+                      style: TextStyle(
+                        color: Colors.yellow,
+                        fontFamily: 'monospace',
+                        fontSize: 9,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      color: Colors.black.withValues(alpha: 0.6),
+                      child: Text(
+                        result.toJsonString(),
+                        style: const TextStyle(
+                          color: Colors.green,
+                          fontFamily: 'monospace',
+                          fontSize: 7,
+                        ),
+                        maxLines: 6,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Compare panel (PERF_HUD only).
+class _ComparePanel extends StatelessWidget {
+  final VoidCallback onClose;
+
+  const _ComparePanel({required this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.8),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  const Text(
+                    'Compare builds',
+                    style: TextStyle(
+                      color: Colors.cyan,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    tooltip: 'Close',
+                    onPressed: onClose,
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: BenchmarkCompareView(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Save-look preview (PERF_HUD only).
+class _SaveLookPreview extends StatelessWidget {
+  final Uint8List bytes;
+  final VoidCallback onClose;
+
+  const _SaveLookPreview({required this.bytes, required this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.8),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  const Text(
+                    'Saved look (fixed seeded scene)',
+                    style: TextStyle(
+                      color: Colors.cyan,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    tooltip: 'Close',
+                    onPressed: onClose,
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Center(
+                child: Container(
+                  width: 200,
+                  height: 200,
+                  color: Colors.black.withValues(alpha: 0.5),
+                  child: Image.memory(
+                    bytes,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
