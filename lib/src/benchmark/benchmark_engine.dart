@@ -155,12 +155,7 @@ class BenchmarkEngine {
 
     for (var i = 0; i < scenariosToRun.length; i++) {
       final scenario = scenariosToRun[i];
-      final result = await _runScenario(
-        collector,
-        scenario,
-        i,
-        refreshRateHz,
-      );
+      final result = await _runScenario(collector, scenario, i, refreshRateHz);
       scenarios.add(result);
 
       // Cool down between scenarios (not after the last).
@@ -204,7 +199,11 @@ class BenchmarkEngine {
       _ScenarioDef(
         name: '100 strokes + 1 stroke',
         setup: (d) async => d.setupStrokes(
-          gen.manyStrokes(count: 100, pointsPerStroke: 10, origin: const Offset(50, 200)),
+          gen.manyStrokes(
+            count: 100,
+            pointsPerStroke: 10,
+            origin: const Offset(50, 200),
+          ),
         ),
         stroke: () => gen.stroke(
           pointCount: 100,
@@ -216,7 +215,11 @@ class BenchmarkEngine {
       _ScenarioDef(
         name: '500 strokes + 1 stroke',
         setup: (d) async => d.setupStrokes(
-          gen.manyStrokes(count: 500, pointsPerStroke: 10, origin: const Offset(50, 200)),
+          gen.manyStrokes(
+            count: 500,
+            pointsPerStroke: 10,
+            origin: const Offset(50, 200),
+          ),
         ),
         stroke: () => gen.stroke(
           pointCount: 100,
@@ -228,7 +231,11 @@ class BenchmarkEngine {
       _ScenarioDef(
         name: '2000 strokes + 1 stroke',
         setup: (d) async => d.setupStrokes(
-          gen.manyStrokes(count: 2000, pointsPerStroke: 5, origin: const Offset(50, 200)),
+          gen.manyStrokes(
+            count: 2000,
+            pointsPerStroke: 5,
+            origin: const Offset(50, 200),
+          ),
         ),
         stroke: () => gen.stroke(
           pointCount: 100,
@@ -265,7 +272,11 @@ class BenchmarkEngine {
       _ScenarioDef(
         name: 'Paper style change on full page',
         setup: (d) async => d.setupStrokes(
-          gen.manyStrokes(count: 500, pointsPerStroke: 10, origin: const Offset(50, 200)),
+          gen.manyStrokes(
+            count: 500,
+            pointsPerStroke: 10,
+            origin: const Offset(50, 200),
+          ),
         ),
         stroke: () => gen.stroke(
           pointCount: 100,
@@ -278,7 +289,11 @@ class BenchmarkEngine {
       _ScenarioDef(
         name: 'Clear on full page',
         setup: (d) async => d.setupStrokes(
-          gen.manyStrokes(count: 500, pointsPerStroke: 10, origin: const Offset(50, 200)),
+          gen.manyStrokes(
+            count: 500,
+            pointsPerStroke: 10,
+            origin: const Offset(50, 200),
+          ),
         ),
         stroke: () => gen.stroke(
           pointCount: 100,
@@ -373,9 +388,7 @@ class BenchmarkEngine {
     double? bakeTimeMs;
     try {
       final points = scenario.stroke();
-      final strokes = <InkStroke>[
-        InkStroke(points: points, width: 4.0),
-      ];
+      final strokes = <InkStroke>[InkStroke(points: points, width: 4.0)];
       bakeTimeMs = await delegate.measureBakeTime(strokes);
     } on Object {
       bakeTimeMs = null;
@@ -401,10 +414,7 @@ class BenchmarkEngine {
     // Input-to-ink latency: best-effort. We record a marker at the start of
     // the feed and compare to the first frame timing after it. Error is on
     // the order of one frame (vsync alignment) plus CPU raster, ~8-17 ms.
-    final inputToInkLatencyMs = _estimateLatency(
-      latencyMarkers,
-      bestFrame,
-    );
+    final inputToInkLatencyMs = _estimateLatency(latencyMarkers, bestFrame);
 
     return ScenarioResult(
       name: scenario.name,
@@ -426,8 +436,8 @@ class BenchmarkEngine {
       memoryAfterBytes: memoryAfter,
       cachedImageBytes: delegate.cachedImageBytes,
       cachedImageCount: imageCountAfter,
-      imageCountGrew: delegate.imageCountGrew ||
-          imageCountAfter > imageCountBefore,
+      imageCountGrew:
+          delegate.imageCountGrew || imageCountAfter > imageCountBefore,
       exceptionOccurred: delegate.exceptionOccurred,
       exceptionMessage: delegate.exceptionMessage,
       usedImageAfterDispose: delegate.usedImageAfterDispose,
@@ -448,10 +458,7 @@ class BenchmarkEngine {
     }
   }
 
-  double? _estimateLatency(
-    Map<String, int> markers,
-    List<double> frameMs,
-  ) {
+  double? _estimateLatency(Map<String, int> markers, List<double> frameMs) {
     // Best-effort: no GPU present events available from Dart, so we cannot
     // measure true input-to-ink latency precisely. Return null and document
     // the limitation.
@@ -502,10 +509,12 @@ class BenchmarkEngine {
 
     if (iterations == 0) return null;
 
-    final firstAvg =
-        firstIteration.isNotEmpty ? Statistics.mean(firstIteration) : null;
-    final lastAvg =
-        lastIteration.isNotEmpty ? Statistics.mean(lastIteration) : null;
+    final firstAvg = firstIteration.isNotEmpty
+        ? Statistics.mean(firstIteration)
+        : null;
+    final lastAvg = lastIteration.isNotEmpty
+        ? Statistics.mean(lastIteration)
+        : null;
     bool? gotWorse;
     if (firstAvg != null && lastAvg != null) {
       gotWorse = lastAvg > firstAvg * 1.05; // >5% worse counts as regression

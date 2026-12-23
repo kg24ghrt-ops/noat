@@ -123,7 +123,7 @@ class _NotebookPageState extends State<NotebookPage> {
       if (mounted) {
         _shaderLoadTimeMs =
             (DateTime.now().microsecondsSinceEpoch - _paperShaderLoadStart) /
-                1000.0;
+            1000.0;
         setState(() {});
       }
     });
@@ -299,9 +299,7 @@ class _NotebookPageState extends State<NotebookPage> {
     // Draw all strokes via the stroke builder path.
     for (final stroke in strokes) {
       if (stroke.points.length < 2) continue;
-      final scaled = stroke.points
-          .map((p) => ui.Offset(p.dx, p.dy))
-          .toList();
+      final scaled = stroke.points.map((p) => ui.Offset(p.dx, p.dy)).toList();
       drawStroke(
         canvas,
         scaled,
@@ -311,7 +309,10 @@ class _NotebookPageState extends State<NotebookPage> {
       );
     }
     final picture = recorder.endRecording();
-    final image = await picture.toImage(size.width.toInt(), size.height.toInt());
+    final image = await picture.toImage(
+      size.width.toInt(),
+      size.height.toInt(),
+    );
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
     if (mounted && byteData != null) {
       setState(() {
@@ -436,9 +437,7 @@ class _NotebookPageState extends State<NotebookPage> {
     // style/viewport change. The shader does not re-run every frame.
     if (_paperShader.isReady && _paperCache.image == null && !_paperBaking) {
       _paperBaking = true;
-      _paperCache
-          .rebake(_document.paperStyle, size)
-          .then((_) {
+      _paperCache.rebake(_document.paperStyle, size).then((_) {
         _snapshotImages();
         setState(() => _paperBaking = false);
       });
@@ -706,7 +705,10 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
     }
     _page._document = doc;
     _page._liveVersion.value++;
-    await _page._inkCache.rebake(_page._document.strokes, size: _page._lastSize);
+    await _page._inkCache.rebake(
+      _page._document.strokes,
+      size: _page._lastSize,
+    );
     _page._snapshotImages();
   }
 
@@ -1027,10 +1029,7 @@ class _SaveLookPreview extends StatelessWidget {
                   width: 200,
                   height: 200,
                   color: Colors.black.withValues(alpha: 0.5),
-                  child: Image.memory(
-                    bytes,
-                    fit: BoxFit.contain,
-                  ),
+                  child: Image.memory(bytes, fit: BoxFit.contain),
                 ),
               ),
             ),
@@ -1040,5 +1039,3 @@ class _SaveLookPreview extends StatelessWidget {
     );
   }
 }
-
-

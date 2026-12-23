@@ -41,16 +41,16 @@ class BenchmarkInstructions extends StatelessWidget {
   }
 
   Widget _line(String text) => Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: Text(
-          '• $text',
-          style: const TextStyle(
-            color: Colors.white,
-            fontFamily: 'monospace',
-            fontSize: 10,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.only(top: 2),
+    child: Text(
+      '• $text',
+      style: const TextStyle(
+        color: Colors.white,
+        fontFamily: 'monospace',
+        fontSize: 10,
+      ),
+    ),
+  );
 }
 
 /// Results table with green (within budget) / red (over budget) cells.
@@ -112,13 +112,13 @@ class BenchmarkResultsTable extends StatelessWidget {
   }
 
   Widget _cell(String text, bool ok) => Text(
-        text,
-        style: TextStyle(
-          color: ok ? Colors.green : Colors.red,
-          fontFamily: 'monospace',
-          fontSize: 10,
-        ),
-      );
+    text,
+    style: TextStyle(
+      color: ok ? Colors.green : Colors.red,
+      fontFamily: 'monospace',
+      fontSize: 10,
+    ),
+  );
 }
 
 /// Compare view: paste/load a previous JSON and show per-metric change.
@@ -174,10 +174,7 @@ class _BenchmarkCompareViewState extends State<BenchmarkCompareView> {
             ),
             decoration: InputDecoration(
               hintText: 'Paste baseline JSON here...',
-              hintStyle: const TextStyle(
-                color: Colors.white54,
-                fontSize: 9,
-              ),
+              hintStyle: const TextStyle(color: Colors.white54, fontSize: 9),
               filled: true,
               fillColor: Colors.black.withValues(alpha: 0.5),
               border: OutlineInputBorder(
@@ -256,15 +253,17 @@ class _BenchmarkCompareViewState extends State<BenchmarkCompareView> {
 
   List<Widget> _compareRows() {
     final rows = <Widget>[];
-    rows.add(const Text(
-      'Change vs baseline (red = >10% worse / regression)',
-      style: TextStyle(
-        color: Colors.yellow,
-        fontWeight: FontWeight.bold,
-        fontFamily: 'monospace',
-        fontSize: 10,
+    rows.add(
+      const Text(
+        'Change vs baseline (red = >10% worse / regression)',
+        style: TextStyle(
+          color: Colors.yellow,
+          fontWeight: FontWeight.bold,
+          fontFamily: 'monospace',
+          fontSize: 10,
+        ),
       ),
-    ));
+    );
     rows.add(const SizedBox(height: 6));
 
     final baseByName = <String, ScenarioResult>{};
@@ -278,8 +277,10 @@ class _BenchmarkCompareViewState extends State<BenchmarkCompareView> {
 
       final frameChange = _pctChange(base.frameAvg, current.frameAvg);
       final p99Change = _pctChange(base.frameP99, current.frameP99);
-      final jankChange = _pctChange(base.jankCount.toDouble(),
-          current.jankCount.toDouble());
+      final jankChange = _pctChange(
+        base.jankCount.toDouble(),
+        current.jankCount.toDouble(),
+      );
       final bakeChange = _pctChange(base.bakeTimeMs, current.bakeTimeMs);
 
       bool regression = false;
@@ -287,32 +288,34 @@ class _BenchmarkCompareViewState extends State<BenchmarkCompareView> {
       if (p99Change != null && p99Change > 10) regression = true;
       if (jankChange != null && jankChange > 10) regression = true;
 
-      rows.add(Padding(
-        padding: const EdgeInsets.only(top: 3),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 150,
-              child: Text(
-                current.name,
-                style: TextStyle(
-                  color: regression ? Colors.red : Colors.white,
-                  fontFamily: 'monospace',
-                  fontSize: 10,
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 150,
+                child: Text(
+                  current.name,
+                  style: TextStyle(
+                    color: regression ? Colors.red : Colors.white,
+                    fontFamily: 'monospace',
+                    fontSize: 10,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
-            ),
-            const SizedBox(width: 6),
-            _compareCell('avg ${_fmt(frameChange)}%', regression),
-            _compareCell('p99 ${_fmt(p99Change)}%', regression),
-            _compareCell('jank ${_fmt(jankChange)}%', regression),
-            _compareCell('bake ${_fmt(bakeChange)}%', regression),
-          ],
+              const SizedBox(width: 6),
+              _compareCell('avg ${_fmt(frameChange)}%', regression),
+              _compareCell('p99 ${_fmt(p99Change)}%', regression),
+              _compareCell('jank ${_fmt(jankChange)}%', regression),
+              _compareCell('bake ${_fmt(bakeChange)}%', regression),
+            ],
+          ),
         ),
-      ));
+      );
     }
     return rows;
   }
@@ -325,13 +328,13 @@ class _BenchmarkCompareViewState extends State<BenchmarkCompareView> {
   String _fmt(double? v) => v == null ? 'n/a' : v.toStringAsFixed(1);
 
   Widget _compareCell(String text, bool regression) => Text(
-        text,
-        style: TextStyle(
-          color: regression ? Colors.red : Colors.green,
-          fontFamily: 'monospace',
-          fontSize: 10,
-        ),
-      );
+    text,
+    style: TextStyle(
+      color: regression ? Colors.red : Colors.green,
+      fontFamily: 'monospace',
+      fontSize: 10,
+    ),
+  );
 }
 
 /// Save-look: renders a fixed seeded scene to an image and shows it.
@@ -386,10 +389,7 @@ class _BenchmarkSaveLookState extends State<BenchmarkSaveLook> {
             width: 200,
             height: 200,
             color: Colors.black.withValues(alpha: 0.5),
-            child: Image.memory(
-              _lookBytes!,
-              fit: BoxFit.contain,
-            ),
+            child: Image.memory(_lookBytes!, fit: BoxFit.contain),
           ),
         ],
       ],
@@ -418,7 +418,10 @@ class _BenchmarkSaveLookState extends State<BenchmarkSaveLook> {
       _lookBytes = null;
     });
     try {
-      final bytes = await widget.renderSceneBytes(strokes, const Size(200, 200));
+      final bytes = await widget.renderSceneBytes(
+        strokes,
+        const Size(200, 200),
+      );
       if (mounted) {
         setState(() {
           _lookBytes = bytes;

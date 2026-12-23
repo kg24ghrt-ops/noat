@@ -32,10 +32,12 @@ class SeededStrokes {
   }) {
     final points = <Offset>[];
     for (var i = 0; i < pointCount; i++) {
-      points.add(Offset(
-        origin.dx + i * stepX,
-        origin.dy + (_random.nextDouble() - 0.5) * jitterY,
-      ));
+      points.add(
+        Offset(
+          origin.dx + i * stepX,
+          origin.dy + (_random.nextDouble() - 0.5) * jitterY,
+        ),
+      );
     }
     return points;
   }
@@ -69,10 +71,7 @@ class SeededStrokes {
         stepX: 1.0,
         jitterY: 3.0,
       );
-      strokes.add(InkStroke(
-        points: points,
-        width: width,
-      ));
+      strokes.add(InkStroke(points: points, width: width));
     }
     return strokes;
   }

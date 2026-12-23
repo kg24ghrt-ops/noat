@@ -149,34 +149,29 @@ class ScenarioResult {
     'stroke_count_matches': strokeCountMatches,
   };
 
-  factory ScenarioResult.fromJson(Map<String, dynamic> json) =>
-      ScenarioResult(
-        name: json['name'] as String,
-        index: json['index'] as int,
-        buildMs: _dblList(json['build_ms']),
-        rasterMs: _dblList(json['raster_ms']),
-        frameMs: _dblList(json['frame_ms']),
-        budgetMs: (json['budget_ms'] as num).toDouble(),
-        refreshRateHz: (json['refresh_rate_hz'] as num).toDouble(),
-        strokeEndHitchMs: _optDouble(json['stroke_end_hitch_ms']),
-        bakeTimeMs: _optDouble(json['bake_time_ms']),
-        paperBakeTimeMs: _optDouble(json['paper_bake_time_ms']),
-        inputToInkLatencyMs: _optDouble(json['input_to_ink_latency_ms']),
-        latencyMethod: json['latency_method'] as String? ?? '',
-        memoryBeforeBytes: _optInt(json['memory_before_bytes']),
-        memoryAfterBytes: _optInt(json['memory_after_bytes']),
-        cachedImageBytes:
-            (json['cached_image_bytes'] as num?)?.toInt() ?? 0,
-        cachedImageCount:
-            (json['cached_image_count'] as num?)?.toInt() ?? 0,
-        imageCountGrew: json['image_count_grew'] as bool? ?? false,
-        exceptionOccurred: json['exception_occurred'] as bool? ?? false,
-        exceptionMessage: json['exception_message'] as String?,
-        usedImageAfterDispose:
-            json['used_image_after_dispose'] as bool? ?? false,
-        strokeCountMatches:
-            json['stroke_count_matches'] as bool? ?? false,
-      );
+  factory ScenarioResult.fromJson(Map<String, dynamic> json) => ScenarioResult(
+    name: json['name'] as String,
+    index: json['index'] as int,
+    buildMs: _dblList(json['build_ms']),
+    rasterMs: _dblList(json['raster_ms']),
+    frameMs: _dblList(json['frame_ms']),
+    budgetMs: (json['budget_ms'] as num).toDouble(),
+    refreshRateHz: (json['refresh_rate_hz'] as num).toDouble(),
+    strokeEndHitchMs: _optDouble(json['stroke_end_hitch_ms']),
+    bakeTimeMs: _optDouble(json['bake_time_ms']),
+    paperBakeTimeMs: _optDouble(json['paper_bake_time_ms']),
+    inputToInkLatencyMs: _optDouble(json['input_to_ink_latency_ms']),
+    latencyMethod: json['latency_method'] as String? ?? '',
+    memoryBeforeBytes: _optInt(json['memory_before_bytes']),
+    memoryAfterBytes: _optInt(json['memory_after_bytes']),
+    cachedImageBytes: (json['cached_image_bytes'] as num?)?.toInt() ?? 0,
+    cachedImageCount: (json['cached_image_count'] as num?)?.toInt() ?? 0,
+    imageCountGrew: json['image_count_grew'] as bool? ?? false,
+    exceptionOccurred: json['exception_occurred'] as bool? ?? false,
+    exceptionMessage: json['exception_message'] as String?,
+    usedImageAfterDispose: json['used_image_after_dispose'] as bool? ?? false,
+    strokeCountMatches: json['stroke_count_matches'] as bool? ?? false,
+  );
 }
 
 /// The complete benchmark run result.
@@ -250,21 +245,22 @@ class BenchmarkResult {
         gitCommit: json['git_commit'] as String?,
         deviceModel: json['device_model'] as String? ?? 'unknown',
         androidVersion: json['android_version'] as String? ?? 'unknown',
-        refreshRateHz:
-            (json['refresh_rate_hz'] as num?)?.toDouble() ?? 0.0,
+        refreshRateHz: (json['refresh_rate_hz'] as num?)?.toDouble() ?? 0.0,
         openglesEnabled: json['opengles_enabled'] as bool? ?? false,
         perfHudEnabled: json['perf_hud_enabled'] as bool? ?? false,
         timeToFirstFrameMs: _optDouble(json['time_to_first_frame_ms']),
         shaderLoadTimeMs: _optDouble(json['shader_load_time_ms']),
-        scenarios: (json['scenarios'] as List?)
-            ?.cast<Map<String, dynamic>>()
-            .map(ScenarioResult.fromJson)
-            .toList() ??
-        <ScenarioResult>[],
+        scenarios:
+            (json['scenarios'] as List?)
+                ?.cast<Map<String, dynamic>>()
+                .map(ScenarioResult.fromJson)
+                .toList() ??
+            <ScenarioResult>[],
         sustained: json['sustained'] == null
             ? null
             : SustainedResult.fromJson(
-                json['sustained'] as Map<String, dynamic>),
+                json['sustained'] as Map<String, dynamic>,
+              ),
       );
 }
 
@@ -310,7 +306,6 @@ List<double> _dblList(dynamic v) {
   return (v as List).cast<num>().map((e) => e.toDouble()).toList();
 }
 
-double? _optDouble(dynamic v) =>
-    v == null ? null : (v as num).toDouble();
+double? _optDouble(dynamic v) => v == null ? null : (v as num).toDouble();
 
 int? _optInt(dynamic v) => v == null ? null : (v as num).toInt();
