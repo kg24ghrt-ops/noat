@@ -235,9 +235,12 @@ class _NotebookPageState extends State<NotebookPage> {
 
     try {
       final engine = BenchmarkEngine(_BenchmarkDelegateImpl(this));
+      final appVersionRaw = const String.fromEnvironment('APP_VERSION');
+      final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
       final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
       _benchmarkResult = await engine.run(
-        appVersion: '1.0.0+1',
+        appVersion: appVersionRaw.isEmpty ? '1.1.0+1' : appVersionRaw,
+        buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
         gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
         deviceModel: deviceModel,
         androidVersion: androidVersion,
@@ -868,7 +871,7 @@ class _BenchmarkResultsOverlay extends StatelessWidget {
                   children: [
                     // Header info.
                     Text(
-                      'app: ${result.appVersion} · commit: ${result.gitCommit ?? 'n/a'}',
+                      'app: ${result.appVersion} +${result.buildNumber} · commit: ${result.gitCommit ?? 'n/a'}',
                       style: const TextStyle(
                         color: Colors.white70,
                         fontFamily: 'monospace',

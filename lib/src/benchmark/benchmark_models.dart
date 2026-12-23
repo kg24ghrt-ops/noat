@@ -179,6 +179,9 @@ class BenchmarkResult {
   /// App version (from pubspec / dart-define).
   final String appVersion;
 
+  /// Build number (from dart-define passed by CI via --build-number).
+  final String buildNumber;
+
   /// Git commit (from dart-define passed by CI).
   final String? gitCommit;
 
@@ -211,6 +214,7 @@ class BenchmarkResult {
 
   BenchmarkResult({
     required this.appVersion,
+    required this.buildNumber,
     this.gitCommit,
     required this.deviceModel,
     required this.androidVersion,
@@ -225,6 +229,7 @@ class BenchmarkResult {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'app_version': appVersion,
+    'build_number': buildNumber,
     'git_commit': gitCommit,
     'device_model': deviceModel,
     'android_version': androidVersion,
@@ -242,6 +247,7 @@ class BenchmarkResult {
   factory BenchmarkResult.fromJson(Map<String, dynamic> json) =>
       BenchmarkResult(
         appVersion: json['app_version'] as String? ?? 'unknown',
+        buildNumber: json['build_number'] as String? ?? '0',
         gitCommit: json['git_commit'] as String?,
         deviceModel: json['device_model'] as String? ?? 'unknown',
         androidVersion: json['android_version'] as String? ?? 'unknown',

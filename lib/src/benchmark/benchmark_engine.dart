@@ -139,6 +139,7 @@ class BenchmarkEngine {
   /// Run all scenarios and return a [BenchmarkResult].
   Future<BenchmarkResult> run({
     required String appVersion,
+    required String buildNumber,
     required String? gitCommit,
     required String deviceModel,
     required String androidVersion,
@@ -170,6 +171,7 @@ class BenchmarkEngine {
 
     return BenchmarkResult(
       appVersion: appVersion,
+      buildNumber: buildNumber,
       gitCommit: gitCommit,
       deviceModel: deviceModel,
       androidVersion: androidVersion,

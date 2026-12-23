@@ -58,7 +58,7 @@ jobs:
         run: flutter test
 
       - name: Build debug APK (android-arm64)
-        run: flutter build apk --debug --target-platform android-arm64
+        run: flutter build apk --debug --target-platform android-arm64 --build-number=${{ github.run_number }}
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -123,7 +123,7 @@ jobs:
           EOF
 
       - name: Build release APK (android-arm64)
-        run: flutter build apk --release --target-platform android-arm64
+        run: flutter build apk --release --target-platform android-arm64 --build-number=${{ github.run_number }}
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
@@ -178,8 +178,11 @@ jobs:
       - name: Build profile APK with PERF_HUD (android-arm64)
         run: |
           flutter build apk --profile --target-platform android-arm64 \
+            --build-number=${{ github.run_number }} \
             --dart-define=PERF_HUD=true \
-            --dart-define=GIT_COMMIT=${{ github.sha }}
+            --dart-define=GIT_COMMIT=${{ github.sha }} \
+            --dart-define=APP_VERSION=1.1.0 \
+            --dart-define=BUILD_NUMBER=${{ github.run_number }}
 
       - name: Upload profile APK
         uses: actions/upload-artifact@v4

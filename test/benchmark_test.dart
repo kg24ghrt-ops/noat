@@ -135,7 +135,8 @@ void main() {
   group('BenchmarkResult JSON round trip', () {
     test('round-trips through JSON with all fields', () {
       final result = BenchmarkResult(
-        appVersion: '1.0.0+1',
+        appVersion: '1.1.0',
+        buildNumber: '1',
         gitCommit: 'abc123',
         deviceModel: 'Pixel 7',
         androidVersion: '13',
@@ -183,6 +184,7 @@ void main() {
       );
 
       expect(roundTripped.appVersion, result.appVersion);
+      expect(roundTripped.buildNumber, result.buildNumber);
       expect(roundTripped.gitCommit, result.gitCommit);
       expect(roundTripped.deviceModel, result.deviceModel);
       expect(roundTripped.androidVersion, result.androidVersion);
@@ -202,7 +204,8 @@ void main() {
 
     test('round-trips with null optional fields', () {
       final result = BenchmarkResult(
-        appVersion: '1.0.0',
+        appVersion: '1.1.0',
+        buildNumber: '1',
         gitCommit: null,
         deviceModel: 'unknown',
         androidVersion: 'unknown',
@@ -218,6 +221,7 @@ void main() {
       );
 
       expect(roundTripped.gitCommit, isNull);
+      expect(roundTripped.buildNumber, '1');
       expect(roundTripped.scenarios, isEmpty);
       expect(roundTripped.timeToFirstFrameMs, isNull);
       expect(roundTripped.shaderLoadTimeMs, isNull);
