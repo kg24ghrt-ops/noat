@@ -8,6 +8,7 @@ environment:
   sdk: ^3.14.3
 
 dependencies:
+  device_info_plus: ^13.3.0
   flutter:
     sdk: flutter
 

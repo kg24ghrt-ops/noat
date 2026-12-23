@@ -242,6 +242,31 @@ void main() {
       expect(builder.colors.length, 3 * 5000);
       expect(builder.indices.length, 12 * 4999);
     });
+
+    test('builds a 30000-point stroke without Uint16 index overflow', () {
+      final builder = StrokeBuilder(width: width, color: ui.Color(0xFF1A2E4A));
+      // 30000 points exceeds the ~21845-point Uint16 index limit, so build()
+      // must split into multiple Vertices chunks.
+      for (var i = 0; i < 30000; i++) {
+        builder.addPoint(ui.Offset(i.toDouble(), (i * 0.7).toDouble()));
+      }
+      expect(builder.pointCount, 30000);
+      final chunks = builder.build();
+      expect(chunks.length, greaterThan(1));
+      // Verify indices stay within Uint16 range via the builder's own buffer.
+      final indexCount = 12 * (30000 - 1);
+      expect(builder.indices.length, indexCount);
+      for (var i = 0; i < builder.indices.length; i++) {
+        expect(
+          builder.indices[i],
+          lessThan(65536),
+          reason: 'index overflow at $i',
+        );
+      }
+      for (final vertices in chunks) {
+        vertices.dispose();
+      }
+    });
   });
 
   group('StrokeBuilder diagonal has no alternating gaps', () {
