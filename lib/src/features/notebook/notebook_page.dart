@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -214,14 +215,32 @@ class _NotebookPageState extends State<NotebookPage> {
     }
     setState(() => _isBenchmarking = true);
 
+    // Gather device info via device_info_plus (a platform channel wrapper).
+    // device_info_plus is used instead of a hand-rolled platform channel
+    // because it is the standard, community-maintained package for this
+    // purpose, handles Android + iOS, and avoids writing platform-specific
+    // Kotlin/Swift code.
+    String deviceModel = 'unknown';
+    String androidVersion = 'unknown';
+    try {
+      final info = DeviceInfoPlugin();
+      if (Platform.isAndroid) {
+        final androidInfo = await info.androidInfo;
+        deviceModel = androidInfo.model;
+        androidVersion = androidInfo.version.release;
+      }
+    } on Object {
+      // Leave deviceModel/androidVersion as 'unknown' if unavailable.
+    }
+
     try {
       final engine = BenchmarkEngine(_BenchmarkDelegateImpl(this));
       final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
       _benchmarkResult = await engine.run(
         appVersion: '1.0.0+1',
         gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
-        deviceModel: 'unknown', // populated by the delegate at run time
-        androidVersion: 'unknown',
+        deviceModel: deviceModel,
+        androidVersion: androidVersion,
         refreshRateHz: _refreshRateHz,
         openglesEnabled: _openglesEnabled,
         perfHudEnabled: true,

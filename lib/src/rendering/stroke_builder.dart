@@ -53,13 +53,21 @@ class StrokeBuilder {
   List<ui.Offset> get points => _points;
 
   /// The position coordinates (x,y pairs) for the vertices written so far.
-  Float32List get positions => _positions.sublist(0, 6 * _count);
+  ///
+  /// Returned as a view of the backing buffer (no copy) so [build] can package
+  /// them without allocating.
+  Float32List get positions => _positions.buffer.asFloat32List(0, 6 * _count);
 
   /// The per-vertex ARGB colors for the vertices written so far.
-  Int32List get colors => _colors.sublist(0, 3 * _count);
+  ///
+  /// Returned as a view of the backing buffer (no copy).
+  Int32List get colors => _colors.buffer.asInt32List(0, 3 * _count);
 
   /// The index list for the triangles written so far.
-  Uint16List get indices => _indices.sublist(0, _indexCount);
+  ///
+  /// Returned as a view of the backing buffer (no copy). Values are absolute
+  /// vertex indices; [build] rebases them per chunk.
+  Uint16List get indices => _indices.buffer.asUint16List(0, _indexCount);
 
   /// Appends [point] to the stroke, rewriting only the segment that changed.
   ///
@@ -86,24 +94,79 @@ class StrokeBuilder {
     _indexCount = 0;
   }
 
-  /// Packages the current buffers into a [ui.Vertices] and returns it.
+  /// Maximum points per [ui.Vertices] chunk to stay within the Uint16 index
+  /// range. Each point emits 3 vertices (L, C, R), so the max vertex index is
+  /// 3*n-1. Uint16 max is 65535, giving n <= 21845. 20,000 leaves a safety
+  /// margin. Strokes larger than this are split into multiple chunks.
+  static const int _maxPointsPerChunk = 20000;
+
+  /// Packages the current buffers into one or more [ui.Vertices] and returns
+  /// them as a list.
   ///
-  /// The caller must dispose the returned [ui.Vertices] after drawing.
-  ui.Vertices build() {
+  /// Strokes with more than [_maxPointsPerChunk] points are split into multiple
+  /// chunks, each with its own index buffer rebased to chunk-relative vertex
+  /// indices, because [ui.Vertices.raw] only accepts [Uint16List] indices.
+  ///
+  /// The caller must dispose every returned [ui.Vertices] after drawing.
+  List<ui.Vertices> build() {
     if (_count < 2) {
-      return ui.Vertices.raw(
-        ui.VertexMode.triangles,
-        Float32List(0),
-        colors: Int32List(0),
-        indices: Uint16List(0),
-      );
+      return <ui.Vertices>[
+        ui.Vertices.raw(
+          ui.VertexMode.triangles,
+          Float32List(0),
+          colors: Int32List(0),
+          indices: Uint16List(0),
+        ),
+      ];
     }
-    return ui.Vertices.raw(
-      ui.VertexMode.triangles,
-      positions,
-      colors: colors,
-      indices: indices,
-    );
+    final chunks = <ui.Vertices>[];
+    var start = 0;
+    while (start < _count) {
+      final end = (start + _maxPointsPerChunk).clamp(0, _count);
+      final pointCount = end - start;
+      // Position and color views are zero-copy slices of the backing buffer.
+      final posView = _positions.buffer.asFloat32List(
+        6 * start,
+        6 * pointCount,
+      );
+      final colView = _colors.buffer.asInt32List(3 * start, 3 * pointCount);
+      // Indices must be rebased from absolute to chunk-relative vertex indices.
+      final idxView = _rebasedIndices(start, end);
+      chunks.add(
+        ui.Vertices.raw(
+          ui.VertexMode.triangles,
+          posView,
+          colors: colView,
+          indices: idxView,
+        ),
+      );
+      start = end;
+    }
+    return chunks;
+  }
+
+  /// Returns the index buffer for segments [start, end) with each index value
+  /// rebased from absolute to chunk-relative (subtracts 3*start).
+  ///
+  /// Indices are copied (not viewed) because values must change; positions and
+  /// colors use zero-copy views instead.
+  Uint16List _rebasedIndices(int start, int end) {
+    final segmentCount = end - start - 1;
+    if (segmentCount <= 0) {
+      return Uint16List(0);
+    }
+    final indexCount = 12 * segmentCount;
+    final result = Uint16List(indexCount);
+    final vertexOffset = 3 * start;
+    var dst = 0;
+    for (var seg = start; seg < end - 1; seg++) {
+      final srcBase = 12 * seg;
+      for (var k = 0; k < 12; k++) {
+        result[dst] = _indices[srcBase + k] - vertexOffset;
+        dst++;
+      }
+    }
+    return result;
   }
 
   void _ensureCapacity(int n) {
@@ -235,11 +298,12 @@ void drawStroke(
   for (final point in points) {
     builder.addPoint(point);
   }
-  final vertices = builder.build();
-  canvas.drawVertices(
-    vertices,
-    BlendMode.srcOver,
-    Paint()..color = Colors.white,
-  );
-  vertices.dispose();
+  for (final vertices in builder.build()) {
+    canvas.drawVertices(
+      vertices,
+      BlendMode.srcOver,
+      Paint()..color = Colors.white,
+    );
+    vertices.dispose();
+  }
 }
