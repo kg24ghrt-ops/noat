@@ -67,9 +67,10 @@ class InkPainter extends CustomPainter {
 
     // Live stroke: GPU-powered via drawVertices, built incrementally.
     if (live.pointCount >= 2) {
-      final vertices = live.build();
-      canvas.drawVertices(vertices, BlendMode.srcOver, _paint(opacity));
-      vertices.dispose();
+      for (final vertices in live.build()) {
+        canvas.drawVertices(vertices, BlendMode.srcOver, _paint(opacity));
+        vertices.dispose();
+      }
     }
 
     // Finishing stroke: still drawn while its bake is in flight so there is no
@@ -77,8 +78,10 @@ class InkPainter extends CustomPainter {
     final finishing = this.finishing;
     if (finishing != null && finishing.length >= 2) {
       final vertices = _buildVertices(finishing, opacity);
-      canvas.drawVertices(vertices, BlendMode.srcOver, _paint(opacity));
-      vertices.dispose();
+      for (final v in vertices) {
+        canvas.drawVertices(v, BlendMode.srcOver, _paint(opacity));
+        v.dispose();
+      }
     }
   }
 
@@ -86,7 +89,7 @@ class InkPainter extends CustomPainter {
     ..color = Colors.white
     ..blendMode = BlendMode.srcOver;
 
-  ui.Vertices _buildVertices(List<ui.Offset> points, double opacity) {
+  List<ui.Vertices> _buildVertices(List<ui.Offset> points, double opacity) {
     final builder = StrokeBuilder(
       width: AppConstants.defaultInkWidth,
       color: AppConstants.defaultInkColor,
