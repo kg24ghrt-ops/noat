@@ -38,7 +38,7 @@ class AppConstants {
   static const double defaultEdge = 0.55;
 
   /// Default stroke width in logical pixels.
-  static const double defaultInkWidth = 3.0;
+  static const double defaultInkWidth = 4.0;
 
   /// Default ink opacity.
   static const double defaultInkOpacity = 0.9;

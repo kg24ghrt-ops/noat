@@ -24,6 +24,7 @@ class InkCache {
   ui.Image? _image;
   int _token = 0;
   int _bakedCount = 0; // number of leading strokes baked into [_image]
+  Size? _bakedSize; // logical size [_image] was last baked at
 
   final List<ui.Image> _pendingDispose = <ui.Image>[];
   bool _disposeScheduled = false;
@@ -68,8 +69,11 @@ class InkCache {
       return;
     }
 
-    // Already fully baked: nothing to do.
-    if (_image != null && strokes.isNotEmpty && _bakedCount == strokes.length) {
+    // Already fully baked at this size: nothing to do.
+    if (_image != null &&
+        strokes.isNotEmpty &&
+        _bakedCount == strokes.length &&
+        _bakedSize == size) {
       return;
     }
 
@@ -125,6 +129,7 @@ class InkCache {
     final old = _image;
     _image = fresh;
     _bakedCount = strokes.length;
+    _bakedSize = size;
     if (old != null) {
       _pendingDispose.add(old);
     }
@@ -201,6 +206,7 @@ class InkCache {
   void clear() {
     ++_token;
     _bakedCount = 0;
+    _bakedSize = null;
     final old = _image;
     _image = null;
     if (old != null) {
@@ -213,6 +219,7 @@ class InkCache {
   void dispose() {
     ++_token;
     _bakedCount = 0;
+    _bakedSize = null;
     final old = _image;
     _image = null;
     old?.dispose();
