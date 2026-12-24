@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 1.2.0 - 2026-12-24
+
+### Added
+- Unit tests for the profiling helpers (spike detection, bottleneck classification, problem detection, JSON round-trips)
+- Benchmark JSON now saved to the app documents directory via path_provider so it is retrievable on Android
+
+### Changed
+- Bumped version to 1.2.0+2
+
 ## 1.1.0 - 2026-12-23
 
 ### Added
