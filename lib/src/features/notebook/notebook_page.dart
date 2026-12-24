@@ -6,10 +6,12 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../benchmark/benchmark_engine.dart';
 import '../../benchmark/benchmark_models.dart';
 import '../../benchmark/benchmark_ui.dart';
+import '../../benchmark/profiling.dart';
 import '../../benchmark/seeded_strokes.dart';
 import '../../core/constants.dart';
 import '../../rendering/ink_cache.dart';
@@ -99,6 +101,9 @@ class _NotebookPageState extends State<NotebookPage> {
 
   /// Latest benchmark result, shown in the results overlay.
   BenchmarkResult? _benchmarkResult;
+
+  /// Latest profiling report (spikes, bottlenecks, problems, shader profile).
+  ProfileReport? _profileReport;
 
   /// Whether the compare/save-look panel is open.
   bool _showComparePanel = false;
@@ -250,6 +255,7 @@ class _NotebookPageState extends State<NotebookPage> {
         timeToFirstFrameMs: _timeToFirstFrameMs,
         shaderLoadTimeMs: _shaderLoadTimeMs,
       );
+      _buildProfileReport();
       if (mounted) {
         setState(() {});
       }
@@ -290,6 +296,93 @@ class _NotebookPageState extends State<NotebookPage> {
       );
     }
   }
+
+  /// Build the aggregated profiling report (spikes, bottlenecks, problems,
+  /// shader profile) from the latest benchmark result.
+  void _buildProfileReport() {
+    if (_benchmarkResult == null) return;
+    final result = _benchmarkResult!;
+    final scenarios = result.scenarios;
+
+    var totalFrames = 0;
+    var jankFrames = 0;
+    double frameSum = 0.0;
+    double worstFrame = 0.0;
+    for (final s in scenarios) {
+      totalFrames += s.frameMs.length;
+      jankFrames += s.jankCount;
+      frameSum += s.frameAvg * s.frameMs.length;
+      if (s.frameWorst > worstFrame) worstFrame = s.frameWorst;
+    }
+    final averageFrameMs = totalFrames == 0 ? 0.0 : frameSum / totalFrames;
+
+    final gpuBackend = _openglesEnabled ? 'opengles' : 'impeller';
+    final shader = GpuShaderProfile(
+      shaderLoadTimeMs: _shaderLoadTimeMs,
+      firstShaderFrameMs: _timeToFirstFrameMs,
+      gpuBackend: gpuBackend,
+    );
+
+    final now = DateTime.now().toUtc().toIso8601String();
+    _profileReport = ProfileReportBuilder(
+      deviceModel: result.deviceModel,
+      androidVersion: result.androidVersion,
+      refreshRateHz: result.refreshRateHz,
+      gpuBackend: gpuBackend,
+      scenarios: scenarios,
+      sustained: result.sustained,
+      shader: shader,
+      totalFrames: totalFrames,
+      jankFrames: jankFrames,
+      averageFrameMs: averageFrameMs,
+      worstFrameMs: worstFrame,
+    ).build(generatedAt: now);
+
+    // Attach the report to the result so it round-trips through JSON.
+    result.profileReport = _profileReport;
+  }
+
+  /// Save the benchmark JSON to a file in the app documents directory so it
+  /// can be downloaded/copied off the device.
+  Future<void> _saveBenchmarkJson() async {
+    if (_benchmarkResult == null) return;
+    try {
+      final dir = await _documentsDirectory();
+      final file = File(
+        '${dir.path}/noat_benchmark_${_safeFileName(_benchmarkResult!.deviceModel)}_${DateTime.now().millisecondsSinceEpoch}.json',
+      );
+      await file.writeAsString(_benchmarkResult!.toJsonString());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Benchmark saved to ${file.path}')),
+        );
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to save benchmark: $e')));
+      }
+    }
+  }
+
+  /// Best-effort documents directory for saving benchmark JSON.
+  ///
+  /// Uses the app's documents directory via [path_provider] so the saved JSON
+  /// lands in a real, retrievable location on Android (the app's private
+  /// documents dir) instead of `Directory.current`, which is not writable on
+  /// Android. Falls back to `Directory.current` when path_provider is
+  /// unavailable (e.g. plain unit tests).
+  Future<Directory> _documentsDirectory() async {
+    try {
+      return await getApplicationDocumentsDirectory();
+    } on Object {
+      return Directory.current;
+    }
+  }
+
+  String _safeFileName(String name) =>
+      name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_').toLowerCase();
 
   /// Render a fixed seeded scene to an image for visual comparison between
   /// builds (PERF_HUD only).
@@ -494,6 +587,14 @@ class _NotebookPageState extends State<NotebookPage> {
               icon: const Icon(Icons.save),
               tooltip: 'Save look',
               onPressed: _isSaving || _isBenchmarking ? null : _renderSaveLook,
+            ),
+          if (_benchmarkResult != null)
+            IconButton(
+              icon: const Icon(Icons.save_alt),
+              tooltip: 'Save benchmark JSON',
+              onPressed: _isSaving || _isBenchmarking
+                  ? null
+                  : _saveBenchmarkJson,
             ),
         ],
       ),
@@ -924,6 +1025,52 @@ class _BenchmarkResultsOverlay extends StatelessWidget {
                           fontSize: 10,
                         ),
                       ),
+                    ],
+                    if (result.profileReport != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'Profile: ${result.profileReport!.bottleneck.toString().split('.').last} · '
+                        '${result.profileReport!.spikes.length} spikes · '
+                        '${result.profileReport!.problems.length} problems · '
+                        '${result.profileReport!.jankPercent.toStringAsFixed(1)}% jank',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                        ),
+                      ),
+                      if (result.profileReport!.shader.shaderLoadTimeMs != null)
+                        Text(
+                          'shader load: ${result.profileReport!.shader.shaderLoadTimeMs!.toStringAsFixed(1)} ms · '
+                          'backend: ${result.profileReport!.shader.gpuBackend}',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontFamily: 'monospace',
+                            fontSize: 10,
+                          ),
+                        ),
+                      ...result.profileReport!.problemsBySeverity
+                          .take(5)
+                          .map(
+                            (p) => Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                '${p.severityLabel}: ${p.title}',
+                                style: TextStyle(
+                                  color:
+                                      p.severity ==
+                                          ProfileProblemSeverity.critical
+                                      ? Colors.red
+                                      : p.severity ==
+                                            ProfileProblemSeverity.error
+                                      ? Colors.redAccent
+                                      : Colors.yellow,
+                                  fontFamily: 'monospace',
+                                  fontSize: 9,
+                                ),
+                              ),
+                            ),
+                          ),
                     ],
                     const SizedBox(height: 12),
                     const Text(

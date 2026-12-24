@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'profiling.dart';
 import 'statistics.dart';
 
 /// The result of a single benchmark scenario.
@@ -212,6 +213,9 @@ class BenchmarkResult {
   /// Sustained scenario (scenario 3 repeated for 3 min) heat result.
   final SustainedResult? sustained;
 
+  /// Aggregated profiling report (spikes, bottlenecks, problems, shader profile).
+  ProfileReport? profileReport;
+
   BenchmarkResult({
     required this.appVersion,
     required this.buildNumber,
@@ -225,6 +229,7 @@ class BenchmarkResult {
     this.timeToFirstFrameMs,
     this.shaderLoadTimeMs,
     this.sustained,
+    this.profileReport,
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -240,6 +245,7 @@ class BenchmarkResult {
     'shader_load_time_ms': shaderLoadTimeMs,
     'scenarios': scenarios.map((s) => s.toJson()).toList(),
     'sustained': sustained?.toJson(),
+    'profile_report': profileReport?.toJson(),
   };
 
   String toJsonString() => jsonEncode(toJson());
@@ -266,6 +272,11 @@ class BenchmarkResult {
             ? null
             : SustainedResult.fromJson(
                 json['sustained'] as Map<String, dynamic>,
+              ),
+        profileReport: json['profile_report'] == null
+            ? null
+            : ProfileReport.fromJson(
+                json['profile_report'] as Map<String, dynamic>,
               ),
       );
 }
