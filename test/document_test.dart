@@ -37,6 +37,32 @@ void main() {
       expect(document.paperStyle.style, PaperStyle.ruled);
     });
 
+    test(
+      'Document.fromJson throws ArgumentError when style index out of range',
+      () {
+        expect(
+          () => Document.fromJson({
+            'id': 'd',
+            'paperStyle': {'style': 99},
+          }),
+          throwsA(isA<ArgumentError>()),
+        );
+      },
+    );
+
+    test(
+      'Document.fromJson throws ArgumentError when style index negative',
+      () {
+        expect(
+          () => Document.fromJson({
+            'id': 'd',
+            'paperStyle': {'style': -1},
+          }),
+          throwsA(isA<ArgumentError>()),
+        );
+      },
+    );
+
     test('withStroke and cleared behave correctly', () {
       final document = Document(id: 'd', paperStyle: PaperStyles.blank());
       final stroke = InkStroke(points: <Offset>[Offset(0, 0), Offset(1, 1)]);

@@ -2,7 +2,7 @@ name: noat
 description: "Hyper-realistic ruled notebook paper shader test."
 publish_to: 'none'
 
-version: 1.4.1+4
+version: 1.4.2+4
 
 environment:
   sdk: ^3.14.3

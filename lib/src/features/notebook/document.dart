@@ -94,8 +94,18 @@ class Document {
     final styleMap = (json['paperStyle'] as Map?)?.cast<String, dynamic>();
     late PaperStyleConfig paperStyle;
     if (styleMap != null) {
+      final styleIndex = styleMap['style'] as int?;
+      if (styleIndex == null ||
+          styleIndex < 0 ||
+          styleIndex >= PaperStyle.values.length) {
+        throw ArgumentError.value(
+          styleIndex,
+          'style',
+          'PaperStyle index out of range: $styleIndex',
+        );
+      }
       paperStyle = PaperStyleConfig(
-        style: PaperStyle.values[(styleMap['style'] as int?) ?? 0],
+        style: PaperStyle.values[styleIndex],
         lineSpacing:
             (styleMap['lineSpacing'] as num?)?.toDouble() ??
             AppConstants.defaultLineSpacing,
