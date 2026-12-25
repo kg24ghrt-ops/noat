@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 1.4.1 - 2026-12-25
+
+### Fixed
+- Strokes no longer jump up after drawing: page size is now the body size (below status bar/AppBar) via LayoutBuilder, so baked ink matches the drawn area
+- Long-stroke lag removed: live/finishing strokes use a single drawVertices path; ink shader only runs once at bake time, so per-frame cost no longer grows with stroke length
+- Edge darkening reduced so strokes no longer look hollow; grain visible on dark slate ink
+
+### Changed
+- Benchmark scenarios run back to back with no cooldown; added optional "Run again in 2 minutes" toggle for cold vs warm comparison (pass 1/pass 2 in results JSON)
+- Benchmark results stay in memory after the overlay closes; added "Last results" button and Copy/Share in the results panel bottom bar
+- Perf HUD shows app version; instructions panel moved to bottom right and is dismissible; progress indicator shown while benchmarking
+
 ## 1.4.0 - 2026-12-25
 
 ### Added

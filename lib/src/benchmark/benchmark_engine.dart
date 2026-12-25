@@ -124,9 +124,6 @@ class BenchmarkEngine {
   /// Number of repeats per scenario; the median run is reported.
   static const int repeats = 3;
 
-  /// Seconds to wait between scenarios for the phone to cool.
-  static const int coolDownSeconds = 5;
-
   /// Seconds for the sustained (heat) scenario.
   static const int sustainedSeconds = 180;
 
@@ -142,6 +139,9 @@ class BenchmarkEngine {
   }
 
   /// Run all scenarios and return a [BenchmarkResult].
+  ///
+  /// [onProgress] is called with "scenario n of N" before each scenario runs,
+  /// so the UI can show a progress indicator.
   Future<BenchmarkResult> run({
     required String appVersion,
     required String buildNumber,
@@ -154,6 +154,7 @@ class BenchmarkEngine {
     required bool perfHudEnabled,
     double? timeToFirstFrameMs,
     double? shaderLoadTimeMs,
+    void Function(String)? onProgress,
   }) async {
     final collector = _FrameTimingCollector();
     final scenarios = <ScenarioResult>[];
@@ -162,14 +163,9 @@ class BenchmarkEngine {
 
     for (var i = 0; i < scenariosToRun.length; i++) {
       final scenario = scenariosToRun[i];
+      onProgress?.call('Scenario ${i + 1} of ${scenariosToRun.length}');
       final result = await _runScenario(collector, scenario, i, refreshRateHz);
       scenarios.add(result);
-
-      // Cool down between scenarios (not after the last).
-      if (i < scenariosToRun.length - 1) {
-        await _showProgress('Cooling down ${coolDownSeconds}s...');
-        await Future.delayed(Duration(seconds: coolDownSeconds));
-      }
     }
 
     // Sustained: scenario 3 (index 2, "500 strokes + 1") repeated for 3 min.
@@ -551,12 +547,6 @@ class BenchmarkEngine {
         jitterY: 5.0,
       ),
     );
-  }
-
-  Future<void> _showProgress(String message) async {
-    // No UI to update here; the delegate/page handles progress display.
-    // Keep as a hook for future integration.
-    debugPrint('benchmark: $message');
   }
 }
 

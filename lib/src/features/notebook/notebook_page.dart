@@ -17,7 +17,6 @@ import '../../benchmark/seeded_strokes.dart';
 import '../../core/constants.dart';
 import '../../rendering/ink_cache.dart';
 import '../../rendering/ink_painter.dart';
-import '../../rendering/ink_shader.dart';
 import '../../rendering/paper_cache.dart';
 import '../../rendering/paper_painter.dart';
 import '../../rendering/perf_hud.dart';
@@ -47,7 +46,6 @@ class _NotebookPageState extends State<NotebookPage> {
   static const bool _perfHud = bool.fromEnvironment('PERF_HUD');
 
   final PaperShader _paperShader = PaperShader();
-  final InkShader _inkShader = InkShader();
   final DocumentStore _store = DocumentStore();
   final InkCache _inkCache = InkCache();
   late PaperCache _paperCache;
@@ -102,6 +100,13 @@ class _NotebookPageState extends State<NotebookPage> {
   bool _inkRebaking = false;
   bool _isBenchmarking = false;
 
+  /// Whether to run the benchmark a second time after a 2-minute wait to
+  /// compare cold vs warm performance. Off by default.
+  bool _runAgainInTwoMinutes = false;
+
+  /// Benchmark progress: "scenario n of 10", or null when not running.
+  String? _benchmarkProgress;
+
   /// Latest benchmark result, shown in the results overlay.
   BenchmarkResult? _benchmarkResult;
 
@@ -110,6 +115,9 @@ class _NotebookPageState extends State<NotebookPage> {
 
   /// Whether the compare/save-look panel is open.
   bool _showComparePanel = false;
+
+  /// Whether the last-results panel is open.
+  bool _showLastResults = false;
 
   /// Benchmark exception tracking.
   bool _benchmarkException = false;
@@ -136,7 +144,6 @@ class _NotebookPageState extends State<NotebookPage> {
         setState(() {});
       }
     });
-    _inkShader.load();
   }
 
   @override
@@ -242,24 +249,53 @@ class _NotebookPageState extends State<NotebookPage> {
       // Leave deviceModel/androidVersion as 'unknown' if unavailable.
     }
 
+    // Cache device info so pass 2 reuses the same values.
+    _lastDeviceModel = deviceModel;
+    _lastAndroidVersion = androidVersion;
+
     try {
       final engine = BenchmarkEngine(_BenchmarkDelegateImpl(this));
-      final appVersionRaw = const String.fromEnvironment('APP_VERSION');
-      final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
-      final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
-      _benchmarkResult = await engine.run(
-        appVersion: appVersionRaw.isEmpty ? '1.4.0+4' : appVersionRaw,
-        buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
-        gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
-        deviceModel: deviceModel,
-        androidVersion: androidVersion,
-        refreshRateHz: _refreshRateHz,
-        openglesEnabled: _openglesEnabled,
-        gpuBackend: _gpuBackend,
-        perfHudEnabled: true,
-        timeToFirstFrameMs: _timeToFirstFrameMs,
-        shaderLoadTimeMs: _shaderLoadTimeMs,
-      );
+      // Pass 1: cold run.
+      final pass1 = await _runBenchmarkPass(engine, (progress) {
+        if (mounted) setState(() => _benchmarkProgress = progress);
+      });
+      _benchmarkResult = pass1;
+      _showLastResults = true;
+      if (mounted) setState(() => _benchmarkProgress = null);
+
+      // Pass 2: warm run after a 2-minute wait, if the toggle is on.
+      if (_runAgainInTwoMinutes && mounted) {
+        if (mounted) {
+          setState(
+            () => _benchmarkProgress = 'Waiting 2 minutes before pass 2...',
+          );
+        }
+        await Future.delayed(const Duration(minutes: 2));
+        if (mounted) {
+          final pass2 = await _runBenchmarkPass(engine, (progress) {
+            if (mounted) setState(() => _benchmarkProgress = progress);
+          });
+          _benchmarkResult = BenchmarkResult(
+            appVersion: pass2.appVersion,
+            buildNumber: pass2.buildNumber,
+            gitCommit: pass2.gitCommit,
+            deviceModel: pass2.deviceModel,
+            androidVersion: pass2.androidVersion,
+            refreshRateHz: pass2.refreshRateHz,
+            openglesEnabled: pass2.openglesEnabled,
+            gpuBackend: pass2.gpuBackend,
+            perfHudEnabled: pass2.perfHudEnabled,
+            scenarios: pass2.scenarios,
+            scenariosPass1: pass1.scenarios,
+            scenariosPass2: pass2.scenarios,
+            timeToFirstFrameMs: pass2.timeToFirstFrameMs,
+            shaderLoadTimeMs: pass2.shaderLoadTimeMs,
+            sustained: pass2.sustained,
+            profileReport: pass2.profileReport,
+          );
+        }
+      }
+
       _buildProfileReport();
       if (mounted) {
         setState(() {});
@@ -273,6 +309,34 @@ class _NotebookPageState extends State<NotebookPage> {
       }
     }
   }
+
+  /// Runs a single benchmark pass with the shared common arguments.
+  Future<BenchmarkResult> _runBenchmarkPass(
+    BenchmarkEngine engine,
+    void Function(String)? onProgress,
+  ) async {
+    final appVersionRaw = const String.fromEnvironment('APP_VERSION');
+    final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
+    final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
+    return engine.run(
+      appVersion: appVersionRaw.isEmpty ? '1.4.1+4' : appVersionRaw,
+      buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
+      gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
+      deviceModel: _lastDeviceModel,
+      androidVersion: _lastAndroidVersion,
+      refreshRateHz: _refreshRateHz,
+      openglesEnabled: _openglesEnabled,
+      gpuBackend: _gpuBackend,
+      perfHudEnabled: true,
+      timeToFirstFrameMs: _timeToFirstFrameMs,
+      shaderLoadTimeMs: _shaderLoadTimeMs,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Device info gathered during the benchmark run, reused for pass 2.
+  String _lastDeviceModel = 'unknown';
+  String _lastAndroidVersion = 'unknown';
 
   /// Detected display refresh rate (Hz). Best-effort from
   /// [SchedulerBinding.instance]; defaults to 60.
@@ -517,11 +581,7 @@ ${result.toJsonString()}''';
     // redrawn per pointer move. Only the not-yet-baked strokes are composited
     // on top of the existing image. Runs after the UI rebuild so drawing stays
     // smooth; the next frame picks up the new image.
-    await _inkCache.rebake(
-      _document.strokes,
-      size: _lastSize,
-      inkShader: _inkShader,
-    );
+    await _inkCache.rebake(_document.strokes, size: _lastSize);
     _snapshotImages();
     if (mounted) {
       setState(() {
@@ -570,40 +630,6 @@ ${result.toJsonString()}''';
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    _lastSize = size;
-
-    // Rebind the ink cache when the viewport size changes (rotation/resize)
-    // instead of stretching a stale baked image. A full rebake is forced at
-    // the new logical size.
-    if (_inkCache.image != null &&
-        _inkCacheSize != null &&
-        _inkCacheSize != size &&
-        !_inkRebaking) {
-      _inkRebaking = true;
-      _inkCache
-          .rebake(_document.strokes, size: size, inkShader: _inkShader)
-          .then((_) {
-            _snapshotImages();
-            if (mounted) {
-              setState(() {
-                _inkRebaking = false;
-                _inkCacheSize = size;
-              });
-            }
-          });
-    }
-
-    // Bake the paper shader to an image once it is ready; rebakes only when
-    // style/viewport change. The shader does not re-run every frame.
-    if (_paperShader.isReady && _paperCache.image == null && !_paperBaking) {
-      _paperBaking = true;
-      _paperCache.rebake(_document.paperStyle, size).then((_) {
-        _snapshotImages();
-        setState(() => _paperBaking = false);
-      });
-    }
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('noat'),
@@ -619,6 +645,14 @@ ${result.toJsonString()}''';
               icon: const Icon(Icons.timeline),
               tooltip: 'Benchmark',
               onPressed: _isSaving || _isBenchmarking ? null : _runBenchmark,
+            ),
+          if (_perfHud && _benchmarkResult != null)
+            IconButton(
+              icon: const Icon(Icons.history),
+              tooltip: 'Last results',
+              onPressed: _isSaving || _isBenchmarking
+                  ? null
+                  : () => setState(() => _showLastResults = true),
             ),
           if (_perfHud)
             IconButton(
@@ -642,85 +676,161 @@ ${result.toJsonString()}''';
                   ? null
                   : _saveBenchmarkJson,
             ),
+          if (_perfHud)
+            IconButton(
+              icon: Icon(
+                _runAgainInTwoMinutes ? Icons.repeat : Icons.repeat_outlined,
+              ),
+              tooltip: 'Run again in 2 minutes (cold vs warm)',
+              onPressed: _isSaving || _isBenchmarking
+                  ? null
+                  : () => setState(
+                      () => _runAgainInTwoMinutes = !_runAgainInTwoMinutes,
+                    ),
+            ),
         ],
       ),
-      body: GestureDetector(
-        onPanStart: (details) => _startStroke(details.localPosition, size),
-        onPanUpdate: (details) => _addPoint(details.localPosition, size),
-        onPanEnd: (_) => _endStroke(),
-        child: Stack(
-          children: [
-            // GPU paper surface (cached behind its own repaint boundary).
-            RepaintBoundary(
-              child: CustomPaint(
-                size: size,
-                painter: PaperPainter(
-                  cache: _paperCache,
-                  shader: _paperShader,
-                  style: _document.paperStyle,
-                  viewport: size,
-                ),
-              ),
-            ),
-            // Ink layer: finished strokes cached as a single image; only the
-            // live stroke is re-issued per pointer move. The painter repaints
-            // via [repaint] when [_liveVersion] changes, without rebuilding
-            // the widget tree per move.
-            RepaintBoundary(
-              child: CustomPaint(
-                size: size,
-                painter: InkPainter(
-                  finished: _inkCache.image,
-                  live: _liveBuilder,
-                  finishing: _finishingPoints,
-                  opacity: AppConstants.defaultInkOpacity,
-                  repaint: _liveVersion,
-                  inkShader: _inkShader,
-                ),
-              ),
-            ),
-            // Saving indicator.
-            if (_isSaving)
-              Positioned(
-                bottom: 16,
-                right: 16,
-                child: Material(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Padding(
-                    padding: EdgeInsets.all(8),
-                    child: Text(
-                      'Saving...',
-                      style: TextStyle(color: Colors.white),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final pageSize = constraints.biggest;
+          _lastSize = pageSize;
+
+          // Rebind the ink cache when the viewport size changes (rotation/resize)
+          // instead of stretching a stale baked image. A full rebake is forced at
+          // the new logical size. The page size is the body size (below the status
+          // bar and AppBar), not the full-screen MediaQuery size, so baked strokes
+          // are not squashed vertically when drawn into the shorter body.
+          if (_inkCache.image != null &&
+              _inkCacheSize != null &&
+              _inkCacheSize != pageSize &&
+              !_inkRebaking) {
+            _inkRebaking = true;
+            _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
+              _snapshotImages();
+              if (mounted) {
+                setState(() {
+                  _inkRebaking = false;
+                  _inkCacheSize = pageSize;
+                });
+              }
+            });
+          }
+
+          // Bake the paper shader to an image once it is ready; rebakes only when
+          // style/viewport change. The shader does not re-run every frame.
+          if (_paperShader.isReady &&
+              _paperCache.image == null &&
+              !_paperBaking) {
+            _paperBaking = true;
+            _paperCache.rebake(_document.paperStyle, pageSize).then((_) {
+              _snapshotImages();
+              setState(() => _paperBaking = false);
+            });
+          }
+
+          return GestureDetector(
+            onPanStart: (details) =>
+                _startStroke(details.localPosition, pageSize),
+            onPanUpdate: (details) =>
+                _addPoint(details.localPosition, pageSize),
+            onPanEnd: (_) => _endStroke(),
+            child: Stack(
+              children: [
+                // GPU paper surface (cached behind its own repaint boundary).
+                RepaintBoundary(
+                  child: CustomPaint(
+                    size: pageSize,
+                    painter: PaperPainter(
+                      cache: _paperCache,
+                      shader: _paperShader,
+                      style: _document.paperStyle,
+                      viewport: pageSize,
                     ),
                   ),
                 ),
-              ),
-            // Frame-timing HUD (PERF_HUD builds only).
-            if (_perfHud) const PerfHud(),
-            // Benchmark instructions (PERF_HUD only).
-            if (_perfHud) const BenchmarkInstructions(),
-            // Benchmark results overlay (PERF_HUD only).
-            if (_perfHud && _benchmarkResult != null)
-              _BenchmarkResultsOverlay(
-                result: _benchmarkResult!,
-                onCopy: _copyResults,
-                onShare: _shareResults,
-                onClose: () => setState(() => _benchmarkResult = null),
-              ),
-            // Compare panel (PERF_HUD only).
-            if (_perfHud && _showComparePanel)
-              _ComparePanel(
-                onClose: () => setState(() => _showComparePanel = false),
-              ),
-            // Save-look preview (PERF_HUD only).
-            if (_perfHud && _saveLookBytes != null)
-              _SaveLookPreview(
-                bytes: _saveLookBytes!,
-                onClose: () => setState(() => _saveLookBytes = null),
-              ),
-          ],
-        ),
+                // Ink layer: finished strokes cached as a single image; only the
+                // live stroke is re-issued per pointer move. The painter repaints
+                // via [repaint] when [_liveVersion] changes, without rebuilding
+                // the widget tree per move.
+                RepaintBoundary(
+                  child: CustomPaint(
+                    size: pageSize,
+                    painter: InkPainter(
+                      finished: _inkCache.image,
+                      live: _liveBuilder,
+                      finishing: _finishingPoints,
+                      opacity: AppConstants.defaultInkOpacity,
+                      repaint: _liveVersion,
+                    ),
+                  ),
+                ),
+                // Saving indicator.
+                if (_isSaving)
+                  Positioned(
+                    bottom: 16,
+                    right: 16,
+                    child: Material(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(8),
+                      child: const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Text(
+                          'Saving...',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                // Frame-timing HUD (PERF_HUD builds only).
+                if (_perfHud) PerfHud(appVersion: '1.4.1+4'),
+                // Benchmark instructions (PERF_HUD only).
+                if (_perfHud) const BenchmarkInstructions(),
+                // Benchmark progress indicator (PERF_HUD only).
+                if (_perfHud && _benchmarkProgress != null)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.75),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          _benchmarkProgress!,
+                          style: const TextStyle(
+                            color: Colors.cyan,
+                            fontFamily: 'monospace',
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                // Benchmark results overlay (PERF_HUD only).
+                // Kept in memory after closing; reopen with the "Last results" button.
+                if (_perfHud && _benchmarkResult != null && _showLastResults)
+                  _BenchmarkResultsOverlay(
+                    result: _benchmarkResult!,
+                    onCopy: _copyResults,
+                    onShare: _shareResults,
+                    onClose: () => setState(() => _showLastResults = false),
+                  ),
+                // Compare panel (PERF_HUD only).
+                if (_perfHud && _showComparePanel)
+                  _ComparePanel(
+                    onClose: () => setState(() => _showComparePanel = false),
+                  ),
+                // Save-look preview (PERF_HUD only).
+                if (_perfHud && _saveLookBytes != null)
+                  _SaveLookPreview(
+                    bytes: _saveLookBytes!,
+                    onClose: () => setState(() => _saveLookBytes = null),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
       floatingActionButton: FloatingActionButton.extended(
@@ -879,7 +989,6 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
     await _page._inkCache.rebake(
       _page._document.strokes,
       size: _page._lastSize,
-      inkShader: _page._inkShader,
     );
     _page._snapshotImages();
   }
@@ -905,11 +1014,7 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
   @override
   Future<double> measureBakeTime(List<InkStroke> strokes) async {
     final stopwatch = Stopwatch()..start();
-    await _page._inkCache.rebake(
-      strokes,
-      size: _page._lastSize,
-      inkShader: _page._inkShader,
-    );
+    await _page._inkCache.rebake(strokes, size: _page._lastSize);
     stopwatch.stop();
     _page._snapshotImages();
     return stopwatch.elapsedMilliseconds.toDouble();
@@ -993,172 +1098,188 @@ class _BenchmarkResultsOverlay extends StatelessWidget {
           children: [
             Padding(
               padding: const EdgeInsets.all(12),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Benchmark results',
-                    style: TextStyle(
-                      color: Colors.cyan,
-                      fontWeight: FontWeight.bold,
+                  Row(
+                    children: [
+                      const Text(
+                        'Benchmark results',
+                        style: TextStyle(
+                          color: Colors.cyan,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.white),
+                        tooltip: 'Close',
+                        onPressed: onClose,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'app: ${result.appVersion} +${result.buildNumber} · commit: ${result.gitCommit ?? 'n/a'}',
+                    style: const TextStyle(
+                      color: Colors.white70,
                       fontFamily: 'monospace',
-                      fontSize: 12,
+                      fontSize: 10,
                     ),
                   ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.copy, color: Colors.white),
-                    tooltip: 'Copy results to clipboard',
-                    onPressed: onCopy,
+                  Text(
+                    'device: ${result.deviceModel} · Android ${result.androidVersion} · '
+                    '${result.refreshRateHz.toStringAsFixed(0)} Hz · '
+                    'opengles: ${result.openglesEnabled}',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontFamily: 'monospace',
+                      fontSize: 10,
+                    ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.share, color: Colors.white),
-                    tooltip: 'Share results (version, problems)',
-                    onPressed: onShare,
+                  if (result.scenariosPass1 != null &&
+                      result.scenariosPass2 != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Pass 1 (cold): ${result.scenariosPass1!.length} scenarios · '
+                      'Pass 2 (warm): ${result.scenariosPass2!.length} scenarios',
+                      style: const TextStyle(
+                        color: Colors.cyan,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  BenchmarkResultsTable(scenarios: result.scenarios),
+                  if (result.timeToFirstFrameMs != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'time to first frame: ${result.timeToFirstFrameMs!.toStringAsFixed(1)} ms',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                  if (result.shaderLoadTimeMs != null) ...[
+                    Text(
+                      'shader load: ${result.shaderLoadTimeMs!.toStringAsFixed(1)} ms',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                  if (result.sustained != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'sustained: ${result.sustained!.iterations} iterations · '
+                      'first ${result.sustained!.firstAvgMs?.toStringAsFixed(1) ?? 'n/a'} ms · '
+                      'last ${result.sustained!.lastAvgMs?.toStringAsFixed(1) ?? 'n/a'} ms · '
+                      'worse: ${result.sustained!.gotWorse}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                  if (result.profileReport != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Profile: ${result.profileReport!.bottleneck.toString().split('.').last} · '
+                      '${result.profileReport!.spikes.length} spikes · '
+                      '${result.profileReport!.problems.length} problems · '
+                      '${result.profileReport!.jankPercent.toStringAsFixed(1)}% jank',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                    if (result.profileReport!.shader.shaderLoadTimeMs != null)
+                      Text(
+                        'shader load: ${result.profileReport!.shader.shaderLoadTimeMs!.toStringAsFixed(1)} ms · '
+                        'backend: ${result.profileReport!.shader.gpuBackend}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                        ),
+                      ),
+                    ...result.profileReport!.problemsBySeverity
+                        .take(5)
+                        .map(
+                          (p) => Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              '${p.severityLabel}: ${p.title}',
+                              style: TextStyle(
+                                color:
+                                    p.severity ==
+                                        ProfileProblemSeverity.critical
+                                    ? Colors.red
+                                    : p.severity == ProfileProblemSeverity.error
+                                    ? Colors.redAccent
+                                    : Colors.yellow,
+                                fontFamily: 'monospace',
+                                fontSize: 9,
+                              ),
+                            ),
+                          ),
+                        ),
+                  ],
+                  const SizedBox(height: 12),
+                  const Text(
+                    'JSON:',
+                    style: TextStyle(
+                      color: Colors.yellow,
+                      fontFamily: 'monospace',
+                      fontSize: 9,
+                    ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    tooltip: 'Close',
-                    onPressed: onClose,
+                  const SizedBox(height: 4),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    color: Colors.black.withValues(alpha: 0.6),
+                    child: Text(
+                      result.toJsonString(),
+                      style: const TextStyle(
+                        color: Colors.green,
+                        fontFamily: 'monospace',
+                        fontSize: 7,
+                      ),
+                      maxLines: 6,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
               ),
             ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Header info.
-                    Text(
-                      'app: ${result.appVersion} +${result.buildNumber} · commit: ${result.gitCommit ?? 'n/a'}',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontFamily: 'monospace',
-                        fontSize: 10,
-                      ),
-                    ),
-                    Text(
-                      'device: ${result.deviceModel} · Android ${result.androidVersion} · '
-                      '${result.refreshRateHz.toStringAsFixed(0)} Hz · '
-                      'opengles: ${result.openglesEnabled}',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontFamily: 'monospace',
-                        fontSize: 10,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    BenchmarkResultsTable(scenarios: result.scenarios),
-                    if (result.timeToFirstFrameMs != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        'time to first frame: ${result.timeToFirstFrameMs!.toStringAsFixed(1)} ms',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontFamily: 'monospace',
-                          fontSize: 10,
-                        ),
-                      ),
-                    ],
-                    if (result.shaderLoadTimeMs != null) ...[
-                      Text(
-                        'shader load: ${result.shaderLoadTimeMs!.toStringAsFixed(1)} ms',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontFamily: 'monospace',
-                          fontSize: 10,
-                        ),
-                      ),
-                    ],
-                    if (result.sustained != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        'sustained: ${result.sustained!.iterations} iterations · '
-                        'first ${result.sustained!.firstAvgMs?.toStringAsFixed(1) ?? 'n/a'} ms · '
-                        'last ${result.sustained!.lastAvgMs?.toStringAsFixed(1) ?? 'n/a'} ms · '
-                        'worse: ${result.sustained!.gotWorse}',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontFamily: 'monospace',
-                          fontSize: 10,
-                        ),
-                      ),
-                    ],
-                    if (result.profileReport != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        'Profile: ${result.profileReport!.bottleneck.toString().split('.').last} · '
-                        '${result.profileReport!.spikes.length} spikes · '
-                        '${result.profileReport!.problems.length} problems · '
-                        '${result.profileReport!.jankPercent.toStringAsFixed(1)}% jank',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontFamily: 'monospace',
-                          fontSize: 10,
-                        ),
-                      ),
-                      if (result.profileReport!.shader.shaderLoadTimeMs != null)
-                        Text(
-                          'shader load: ${result.profileReport!.shader.shaderLoadTimeMs!.toStringAsFixed(1)} ms · '
-                          'backend: ${result.profileReport!.shader.gpuBackend}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                          ),
-                        ),
-                      ...result.profileReport!.problemsBySeverity
-                          .take(5)
-                          .map(
-                            (p) => Padding(
-                              padding: const EdgeInsets.only(top: 2),
-                              child: Text(
-                                '${p.severityLabel}: ${p.title}',
-                                style: TextStyle(
-                                  color:
-                                      p.severity ==
-                                          ProfileProblemSeverity.critical
-                                      ? Colors.red
-                                      : p.severity ==
-                                            ProfileProblemSeverity.error
-                                      ? Colors.redAccent
-                                      : Colors.yellow,
-                                  fontFamily: 'monospace',
-                                  fontSize: 9,
-                                ),
-                              ),
-                            ),
-                          ),
-                    ],
-                    const SizedBox(height: 12),
-                    const Text(
-                      'JSON:',
-                      style: TextStyle(
-                        color: Colors.yellow,
-                        fontFamily: 'monospace',
-                        fontSize: 9,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      color: Colors.black.withValues(alpha: 0.6),
-                      child: Text(
-                        result.toJsonString(),
-                        style: const TextStyle(
-                          color: Colors.green,
-                          fontFamily: 'monospace',
-                          fontSize: 7,
-                        ),
-                        maxLines: 6,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
+            // Bottom bar: Copy and Share always available.
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.copy, color: Colors.cyan),
+                    tooltip: 'Copy results to clipboard',
+                    onPressed: onCopy,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.share, color: Colors.cyan),
+                    tooltip: 'Share results (version, problems)',
+                    onPressed: onShare,
+                  ),
+                ],
               ),
             ),
           ],
