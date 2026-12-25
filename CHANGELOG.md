@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+### Changed
+- Simplified ink cache rebake logic in build() and shared the render-DPR cap between InkCache and PaperCache (no behaviour change)
+
 ## 1.5.1 - 2026-12-25
 
 ### Fixed

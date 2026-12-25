@@ -744,28 +744,12 @@ ${result.toJsonString()}''';
     }
 
     // Rebind the ink cache when the page size changes (e.g. after switching
-    // paper styles) instead of stretching a stale baked image.
-    if (_inkCache.image != null &&
-        _inkCacheSize != null &&
-        _inkCacheSize != pageSize &&
-        !_inkRebaking) {
-      _inkRebaking = true;
-      _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
-        _snapshotImages();
-        if (mounted) {
-          setState(() {
-            _inkRebaking = false;
-            _inkCacheSize = pageSize;
-          });
-        }
-      });
-    }
-
-    // Rebind the ink cache after document load so saved strokes are visible
+    // paper styles), or after document load so saved strokes are visible
     // immediately instead of waiting for the next stroke end.
-    if (_inkCache.image == null &&
-        _document.strokes.isNotEmpty &&
-        !_inkRebaking) {
+    final needRebake = _inkCache.image == null
+        ? _document.strokes.isNotEmpty
+        : _inkCacheSize != null && _inkCacheSize != pageSize;
+    if (needRebake && !_inkRebaking) {
       _inkRebaking = true;
       _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
         _snapshotImages();

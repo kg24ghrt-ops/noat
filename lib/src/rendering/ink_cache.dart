@@ -81,13 +81,7 @@ class InkCache {
 
     // Cap the render dimension so high-DPR devices don't bake excessively
     // large images (risking OOM on low-memory devices).
-    final maxRenderDimension = 2048;
-    final dpr = ui.PlatformDispatcher.instance.views.first.devicePixelRatio
-        .clamp(1.0, 4.0);
-    final effectiveDpr = dpr.clamp(
-      1.0,
-      maxRenderDimension / (width > height ? width : height),
-    );
+    final effectiveDpr = effectiveRenderDpr(width.toDouble(), height.toDouble());
     final renderWidth = (width * effectiveDpr).round();
     final renderHeight = (height * effectiveDpr).round();
     if (renderWidth <= 0 || renderHeight <= 0) {

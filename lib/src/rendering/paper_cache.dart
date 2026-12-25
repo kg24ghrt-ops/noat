@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
+import '../core/constants.dart';
 import '../features/notebook/paper_style.dart';
 import 'paper_shader.dart';
 
@@ -40,14 +41,7 @@ class PaperCache {
 
     // Cap the render dimension so high-DPR devices don't bake excessively
     // large images (risking OOM on low-memory devices).
-    final maxRenderDimension = 2048;
-    final dpr = ui.PlatformDispatcher.instance.views.first.devicePixelRatio
-        .clamp(1.0, 4.0);
-    final effectiveDpr = dpr.clamp(
-      1.0,
-      maxRenderDimension /
-          (viewport.width > viewport.height ? viewport.width : viewport.height),
-    );
+    final effectiveDpr = effectiveRenderDpr(viewport.width, viewport.height);
     final width = (viewport.width * effectiveDpr).round();
     final height = (viewport.height * effectiveDpr).round();
     if (width <= 0 || height <= 0) {

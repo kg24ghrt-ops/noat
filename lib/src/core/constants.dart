@@ -1,4 +1,23 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+
+/// Returns the effective device pixel ratio capped so that the rendered image
+/// of a [width] x [height] logical viewport never exceeds [maxRenderDimension]
+/// physical pixels on its longest side, guarding against OOM on low-memory /
+/// high-DPR devices. Used by [InkCache.rebake] and [PaperCache.rebake].
+double effectiveRenderDpr(
+  double width,
+  double height, {
+  double maxRenderDimension = 2048,
+}) {
+  final dpr = ui.PlatformDispatcher.instance.views.first.devicePixelRatio.clamp(
+    1.0,
+    4.0,
+  );
+  final longestSide = width > height ? width : height;
+  return dpr.clamp(1.0, maxRenderDimension / longestSide);
+}
 
 /// Application-wide constants for NOAT.
 class AppConstants {
