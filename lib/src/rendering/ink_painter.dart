@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
@@ -17,7 +19,7 @@ import 'stroke_builder.dart';
 ///
 /// Each point is three vertices (left edge, center, right edge) with per-vertex
 /// alpha — zero on the edges, full in the center — so the GPU interpolates soft
-/// anti-aliased edges. This replaces [MaskFilter.blur].
+/// anti-aliased edges.
 ///
 /// While a finished stroke is being baked into the cache, its points are kept
 /// in [finishing] and still drawn, so there is no gap or flicker when the stroke
@@ -39,11 +41,6 @@ class InkPainter extends CustomPainter {
 
   final double opacity;
 
-  /// When greater than zero, the finished ink image is drawn with a soft
-  /// blurred "diffuser" glow beneath the sharp strokes, spreading the ink
-  /// for a softer, diffused look.
-  final double diffuserSigma;
-
   /// The GPU ink fragment shader, if any. When set and ready, live and
   /// finishing strokes are drawn through [ink.frag] so the ink color is
   /// modulated with paper-fiber noise on the GPU instead of a flat color.
@@ -54,7 +51,6 @@ class InkPainter extends CustomPainter {
     required this.live,
     this.finishing,
     this.opacity = 0.9,
-    this.diffuserSigma = 0.0,
     this.inkShader,
     super.repaint,
   });
@@ -63,8 +59,7 @@ class InkPainter extends CustomPainter {
   void paint(ui.Canvas canvas, ui.Size size) {
     // Finished strokes: a single image draw, no per-stroke GPU work. The image
     // was baked at the device pixel ratio, so draw it back down to the logical
-    // viewport size. When [diffuserSigma] is set, a blurred diffuser glow is
-    // drawn beneath the sharp ink to soften and spread the strokes.
+    // viewport size.
     if (finished != null) {
       final src = Rect.fromLTWH(
         0,
@@ -73,31 +68,37 @@ class InkPainter extends CustomPainter {
         finished!.height.toDouble(),
       );
       final dst = Offset.zero & size;
-      if (diffuserSigma > 0) {
-        canvas.drawImageRect(
-          finished!,
-          src,
-          dst,
-          Paint()
-            ..maskFilter = MaskFilter.blur(BlurStyle.normal, diffuserSigma)
-            ..color = Colors.white.withValues(alpha: 0.5)
-            ..blendMode = BlendMode.srcOver,
-        );
-      }
       canvas.drawImageRect(finished!, src, dst, Paint());
     }
 
     // Live stroke: GPU-powered via drawVertices. When [inkShader] is ready the
-    // stroke is drawn through the ink fragment shader (color + paper-fiber
-    // grain on the GPU); otherwise it falls back to a flat vertex-colored draw.
+    // stroke is drawn per segment through the ink fragment shader so the soft
+    // edge, grain and edge darkening match the baked image; otherwise it falls
+    // back to a flat vertex-colored draw.
     if (live.pointCount >= 2) {
-      for (final vertices in live.build()) {
-        canvas.drawVertices(
-          vertices,
-          BlendMode.srcOver,
-          _verticesPaint(opacity, size),
-        );
-        vertices.dispose();
+      final points = live.points;
+      final shader = inkShader;
+      if (shader != null && shader.isReady) {
+        for (var i = 0; i < points.length - 1; i++) {
+          drawInkSegment(
+            canvas,
+            points[i],
+            points[i + 1],
+            width: AppConstants.defaultInkWidth,
+            opacity: opacity,
+            viewport: size,
+            shader: shader,
+          );
+        }
+      } else {
+        for (final vertices in live.build()) {
+          canvas.drawVertices(
+            vertices,
+            BlendMode.srcOver,
+            _verticesPaint(opacity),
+          );
+          vertices.dispose();
+        }
       }
     }
 
@@ -105,14 +106,25 @@ class InkPainter extends CustomPainter {
     // visible gap when a stroke ends.
     final finishing = this.finishing;
     if (finishing != null && finishing.length >= 2) {
-      final vertices = _buildVertices(finishing, opacity);
-      for (final v in vertices) {
-        canvas.drawVertices(
-          v,
-          BlendMode.srcOver,
-          _verticesPaint(opacity, size),
-        );
-        v.dispose();
+      final shader = inkShader;
+      if (shader != null && shader.isReady) {
+        for (var i = 0; i < finishing.length - 1; i++) {
+          drawInkSegment(
+            canvas,
+            finishing[i],
+            finishing[i + 1],
+            width: AppConstants.defaultInkWidth,
+            opacity: opacity,
+            viewport: size,
+            shader: shader,
+          );
+        }
+      } else {
+        final vertices = _buildVertices(finishing, opacity);
+        for (final v in vertices) {
+          canvas.drawVertices(v, BlendMode.srcOver, _verticesPaint(opacity));
+          v.dispose();
+        }
       }
     }
   }
@@ -121,16 +133,10 @@ class InkPainter extends CustomPainter {
     ..color = Colors.white
     ..blendMode = BlendMode.srcOver;
 
-  /// Paint for a stroke draw call. Uses the GPU ink shader when available,
-  /// falling back to a flat color so the painter still works without a shader.
-  Paint _verticesPaint(double opacity, ui.Size viewport) {
-    final shader = inkShader;
-    if (shader != null && shader.isReady) {
-      shader.applyUniforms(AppConstants.defaultInkColor, opacity, viewport);
-      return Paint()..shader = shader.shader;
-    }
-    return _paint(opacity);
-  }
+  /// Paint for the flat-color fallback draw call (used when the ink shader is
+  /// not ready). Falls back to a flat color so the painter still works without
+  /// a shader; the shader path draws per segment via [drawInkSegment] instead.
+  Paint _verticesPaint(double opacity) => _paint(opacity);
 
   List<ui.Vertices> _buildVertices(List<ui.Offset> points, double opacity) {
     final builder = StrokeBuilder(
@@ -149,6 +155,79 @@ class InkPainter extends CustomPainter {
       old.finished != finished ||
       old.finishing != finishing ||
       old.opacity != opacity ||
-      old.diffuserSigma != diffuserSigma ||
       old.inkShader != inkShader;
+}
+
+/// Draws one segment (p0 -> p1) of an ink stroke through [shader], rebuilding
+/// the soft anti-aliased edge in the fragment shader from the segment's
+/// centerline (center + dir + halfwidth). Because Flutter's runtime-effect
+/// vertex shader does not deliver per-vertex alpha to custom fragment shaders,
+/// the edge is reconstructed here so live, finishing and baked ink match.
+void drawInkSegment(
+  ui.Canvas canvas,
+  ui.Offset p0,
+  ui.Offset p1, {
+  required double width,
+  required double opacity,
+  required ui.Size viewport,
+  required InkShader shader,
+}) {
+  final d = p1 - p0;
+  final dist = d.distance;
+  if (dist == 0.0 || !shader.isReady) {
+    return;
+  }
+  final halfwidth = width / 2.0;
+  final dir = ui.Offset(d.dx / dist, d.dy / dist);
+  final normal = ui.Offset(-dir.dy, dir.dx) * halfwidth;
+  final center = (p0 + p1) / 2.0;
+
+  shader.applyUniforms(
+    AppConstants.defaultInkColor,
+    opacity,
+    viewport,
+    center: center,
+    dir: dir,
+    halfwidth: halfwidth,
+  );
+  final paint = Paint()..shader = shader.shader;
+
+  final l0 = p0 - normal;
+  final c0 = p0;
+  final r0 = p0 + normal;
+  final l1 = p1 - normal;
+  final c1 = p1;
+  final r1 = p1 + normal;
+
+  // Left half quad: L0, C0, C1, L1.
+  _drawInkStrip(canvas, <double>[
+    l0.dx,
+    l0.dy,
+    c0.dx,
+    c0.dy,
+    c1.dx,
+    c1.dy,
+    l1.dx,
+    l1.dy,
+  ], paint);
+  // Right half quad: C0, R0, R1, C1.
+  _drawInkStrip(canvas, <double>[
+    c0.dx,
+    c0.dy,
+    r0.dx,
+    r0.dy,
+    r1.dx,
+    r1.dy,
+    c1.dx,
+    c1.dy,
+  ], paint);
+}
+
+void _drawInkStrip(ui.Canvas canvas, List<double> coords, Paint paint) {
+  final vertices = ui.Vertices.raw(
+    ui.VertexMode.triangleStrip,
+    Float32List.fromList(coords),
+  );
+  canvas.drawVertices(vertices, BlendMode.srcOver, paint);
+  vertices.dispose();
 }

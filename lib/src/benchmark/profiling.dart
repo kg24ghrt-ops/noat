@@ -167,7 +167,8 @@ class GpuShaderProfile {
   /// Time (ms) to first frame rendered with the shader active.
   final double? firstShaderFrameMs;
 
-  /// Detected GPU rendering backend ('impeller', 'opengles', 'unknown').
+  /// GPU rendering backend, assumed from build-time flags rather than detected
+  /// from the running engine ('impeller', 'opengles', 'unknown').
   final String gpuBackend;
 
   /// Number of frames where shader compilation is suspected to have caused a

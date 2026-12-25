@@ -49,17 +49,5 @@ void main() {
       final b = InkPainter(live: builder);
       expect(a.shouldRepaint(b), isFalse);
     });
-
-    test('shouldRepaint is true when diffuserSigma changes', () {
-      final a = InkPainter(
-        live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
-        diffuserSigma: 0.0,
-      );
-      final b = InkPainter(
-        live: StrokeBuilder(width: 3.0, color: const Color(0xFF1A2E4A)),
-        diffuserSigma: 2.0,
-      );
-      expect(a.shouldRepaint(b), isTrue);
-    });
   });
 }

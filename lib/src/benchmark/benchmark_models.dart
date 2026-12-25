@@ -198,9 +198,10 @@ class BenchmarkResult {
   /// Whether the OpenGLES backend flag is set.
   final bool openglesEnabled;
 
-  /// The GPU rendering backend actually in use ('impeller', 'opengles',
-  /// 'unknown'). Derived from [openglesEnabled] but carried explicitly so the
-  /// result and its JSON record the backend rather than a bare flag.
+  /// The GPU rendering backend, assumed from [openglesEnabled] rather than
+  /// detected from the running engine (not directly readable from Dart). Carried
+  /// explicitly so the result and its JSON record the backend rather than a
+  /// bare flag.
   final String gpuBackend;
 
   /// PERF_HUD flag state.

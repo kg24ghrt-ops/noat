@@ -288,7 +288,8 @@ class _NotebookPageState extends State<NotebookPage> {
   /// value; defaults to Impeller on Android.
   bool get _openglesEnabled => const bool.fromEnvironment('OPENGLES');
 
-  /// The GPU rendering backend actually in use.
+  /// The GPU rendering backend, assumed from build-time flags rather than
+  /// detected from the running engine (not directly readable from Dart).
   String get _gpuBackend => _openglesEnabled ? 'opengles' : 'impeller';
 
   /// Copy the benchmark result JSON to the clipboard and debugPrint it.
@@ -516,7 +517,11 @@ ${result.toJsonString()}''';
     // redrawn per pointer move. Only the not-yet-baked strokes are composited
     // on top of the existing image. Runs after the UI rebuild so drawing stays
     // smooth; the next frame picks up the new image.
-    await _inkCache.rebake(_document.strokes, size: _lastSize);
+    await _inkCache.rebake(
+      _document.strokes,
+      size: _lastSize,
+      inkShader: _inkShader,
+    );
     _snapshotImages();
     if (mounted) {
       setState(() {
@@ -576,15 +581,17 @@ ${result.toJsonString()}''';
         _inkCacheSize != size &&
         !_inkRebaking) {
       _inkRebaking = true;
-      _inkCache.rebake(_document.strokes, size: size).then((_) {
-        _snapshotImages();
-        if (mounted) {
-          setState(() {
-            _inkRebaking = false;
-            _inkCacheSize = size;
+      _inkCache
+          .rebake(_document.strokes, size: size, inkShader: _inkShader)
+          .then((_) {
+            _snapshotImages();
+            if (mounted) {
+              setState(() {
+                _inkRebaking = false;
+                _inkCacheSize = size;
+              });
+            }
           });
-        }
-      });
     }
 
     // Bake the paper shader to an image once it is ready; rebakes only when
@@ -668,7 +675,6 @@ ${result.toJsonString()}''';
                   finishing: _finishingPoints,
                   opacity: AppConstants.defaultInkOpacity,
                   repaint: _liveVersion,
-                  diffuserSigma: 2.0,
                   inkShader: _inkShader,
                 ),
               ),
@@ -873,6 +879,7 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
     await _page._inkCache.rebake(
       _page._document.strokes,
       size: _page._lastSize,
+      inkShader: _page._inkShader,
     );
     _page._snapshotImages();
   }
@@ -898,7 +905,11 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
   @override
   Future<double> measureBakeTime(List<InkStroke> strokes) async {
     final stopwatch = Stopwatch()..start();
-    await _page._inkCache.rebake(strokes, size: _page._lastSize);
+    await _page._inkCache.rebake(
+      strokes,
+      size: _page._lastSize,
+      inkShader: _page._inkShader,
+    );
     stopwatch.stop();
     _page._snapshotImages();
     return stopwatch.elapsedMilliseconds.toDouble();
