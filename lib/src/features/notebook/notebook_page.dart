@@ -45,8 +45,23 @@ class _NotebookPageState extends State<NotebookPage> {
   /// (`--dart-define=PERF_HUD=true`).
   static const bool _perfHud = bool.fromEnvironment('PERF_HUD');
 
+  /// App version from the `APP_VERSION` dart-define, which CI derives from
+  /// pubspec.yaml. Falls back to `_appVersionFallback` when undefined (e.g.
+  /// local runs without dart-define); keep the fallback in sync with pubspec.
+  static const String _appVersionFallback = '1.4.2+4';
+
+  String get _appVersion {
+    final defined = const String.fromEnvironment('APP_VERSION');
+    return defined.isNotEmpty ? defined : _appVersionFallback;
+  }
+
   final PaperShader _paperShader = PaperShader();
-  final DocumentStore _store = DocumentStore();
+
+  /// Persists to the app documents directory on Android/iOS via
+  /// [path_provider]; falls back to `Directory.current` when the platform
+  /// directory is unavailable (e.g. plain unit tests) and until the async
+  /// resolution completes.
+  DocumentStore _store = DocumentStore();
   final InkCache _inkCache = InkCache();
   late PaperCache _paperCache;
 
@@ -127,14 +142,22 @@ class _NotebookPageState extends State<NotebookPage> {
   void initState() {
     super.initState();
     _paperCache = PaperCache(shader: _paperShader);
-    final start = DateTime.now().microsecondsSinceEpoch;
-    _load().then((_) {
-      if (mounted) {
-        _timeToFirstFrameMs =
-            (DateTime.now().microsecondsSinceEpoch - start) / 1000.0;
-        setState(() {});
-      }
-    });
+    // Persist to the app's documents directory on Android/iOS via
+    // path_provider; fall back to Directory.current when the platform
+    // directory is unavailable (e.g. plain unit tests).
+    getApplicationDocumentsDirectory()
+        .onError((error, _) => Directory.current)
+        .then((directory) {
+          if (!mounted) return;
+          _store = DocumentStore(directory: directory);
+          final start = DateTime.now().microsecondsSinceEpoch;
+          _load().then((_) {
+            if (!mounted) return;
+            _timeToFirstFrameMs =
+                (DateTime.now().microsecondsSinceEpoch - start) / 1000.0;
+            setState(() {});
+          });
+        });
     _paperShaderLoadStart = DateTime.now().microsecondsSinceEpoch;
     _paperShader.load().then((_) {
       if (mounted) {
@@ -315,11 +338,10 @@ class _NotebookPageState extends State<NotebookPage> {
     BenchmarkEngine engine,
     void Function(String)? onProgress,
   ) async {
-    final appVersionRaw = const String.fromEnvironment('APP_VERSION');
     final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
     final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
     return engine.run(
-      appVersion: appVersionRaw.isEmpty ? '1.4.1+4' : appVersionRaw,
+      appVersion: _appVersion,
       buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
       gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
       deviceModel: _lastDeviceModel,
@@ -782,7 +804,7 @@ ${result.toJsonString()}''';
                     ),
                   ),
                 // Frame-timing HUD (PERF_HUD builds only).
-                if (_perfHud) PerfHud(appVersion: '1.4.1+4'),
+                if (_perfHud) PerfHud(appVersion: _appVersion),
                 // Benchmark instructions (PERF_HUD only).
                 if (_perfHud) const BenchmarkInstructions(),
                 // Benchmark progress indicator (PERF_HUD only).

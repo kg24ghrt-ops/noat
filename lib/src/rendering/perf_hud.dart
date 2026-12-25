@@ -42,6 +42,7 @@ class _PerfHudState extends State<PerfHud> {
   }
 
   void _onTiming(List<FrameTiming> timings) {
+    if (!mounted) return;
     for (final timing in timings) {
       final build = timing.buildDuration.inMicroseconds / 1000.0;
       final raster = timing.rasterDuration.inMicroseconds / 1000.0;

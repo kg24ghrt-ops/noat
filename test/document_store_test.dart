@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +52,23 @@ void main() {
       final store = DocumentStore(directory: tempDir);
       expect(await store.load(), isNull);
     });
+
+    test(
+      'load throws DocumentStoreException for corrupt style index',
+      () async {
+        final store = DocumentStore(directory: tempDir);
+        await tempDir.create(recursive: true);
+        final file = File('${tempDir.path}/${DocumentStore.fileName}');
+        await file.writeAsString(
+          jsonEncode({
+            'id': 'd',
+            'paperStyle': {'style': 99},
+            'strokes': [],
+          }),
+        );
+        expect(() => store.load(), throwsA(isA<DocumentStoreException>()));
+      },
+    );
 
     test('delete removes the document', () async {
       final store = DocumentStore(directory: tempDir);

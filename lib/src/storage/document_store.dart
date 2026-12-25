@@ -84,6 +84,10 @@ class DocumentStore {
       throw DocumentStoreException('Corrupt document: $error', error);
     } on TypeError catch (error) {
       throw DocumentStoreException('Corrupt document structure: $error', error);
+    } on RangeError catch (error) {
+      throw DocumentStoreException('Corrupt document: $error', error);
+    } on ArgumentError catch (error) {
+      throw DocumentStoreException('Corrupt document: $error', error);
     }
   }
 

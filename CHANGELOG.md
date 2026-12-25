@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 1.4.2 - 2026-12-25
+
+### Fixed
+- Saving now targets the app documents directory via path_provider instead of Directory.current, so strokes and settings persist across restarts on Android
+- Corrupt or tampered documents no longer crash load with an uncaught RangeError; load failures surface as a snackbar
+- Perf HUD timing callback no longer calls setState after the widget is disposed
+
+### Changed
+- Benchmark and Perf HUD app version now read from the APP_VERSION dart-define instead of a hardcoded literal
+
 ## 1.4.1 - 2026-12-25
 
 ### Fixed

@@ -27,4 +27,4 @@ The version lives in `pubspec.yaml` as `MAJOR.MINOR.PATCH+BUILD`, for example `1
 - Benchmark and test-only code lives in `lib/src/benchmark/` and is active only with `--dart-define=PERF_HUD=true`.
 - Keep `android.intent.category.LAUNCHER` (not `action.LAUNCHER`) in the manifest.
 - Run `dart format .`, `flutter analyze` and `flutter test` before every pull request.
-- Known limits: saving is broken on Android (`Directory.current`); CI has no real GPU, so shader looks and speed are only verified on a phone.
+- Known limits: CI has no real GPU, so shader looks and speed are only verified on a phone.
