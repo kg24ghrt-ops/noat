@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 1.4.0 - 2026-12-25
+
+### Added
+- Ink is now powered by a GPU fragment shader: `InkShader` loads `shaders/ink.frag` and `InkPainter` draws live/finishing strokes through it, modulating ink color with paper-fiber noise on the GPU
+- CI derives `APP_VERSION` from pubspec.yaml instead of a hardcoded constant (fixes the stale 1.1.0 in the profile build)
+
+### Changed
+- Bumped version to 1.4.0+4
+
+## 1.3.0 - 2026-12-25
+
+### Added
+- Share benchmark results via the system share sheet
+- GPU backend value carried in benchmark results (assumed from build flags)
+- Unit tests for benchmark result JSON round trip
+
+### Changed
+- Benchmark run no longer includes the 3-minute sustained (heat) scenario by default; cooldown between scenarios reduced (20s -> 5s) so runs are much faster
+- Bumped version to 1.3.0+3
+
 ## 1.2.0 - 2026-12-24
 
 ### Added

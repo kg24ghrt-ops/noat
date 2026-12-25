@@ -7,6 +7,7 @@ import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../benchmark/benchmark_engine.dart';
 import '../../benchmark/benchmark_models.dart';
@@ -16,6 +17,7 @@ import '../../benchmark/seeded_strokes.dart';
 import '../../core/constants.dart';
 import '../../rendering/ink_cache.dart';
 import '../../rendering/ink_painter.dart';
+import '../../rendering/ink_shader.dart';
 import '../../rendering/paper_cache.dart';
 import '../../rendering/paper_painter.dart';
 import '../../rendering/perf_hud.dart';
@@ -45,6 +47,7 @@ class _NotebookPageState extends State<NotebookPage> {
   static const bool _perfHud = bool.fromEnvironment('PERF_HUD');
 
   final PaperShader _paperShader = PaperShader();
+  final InkShader _inkShader = InkShader();
   final DocumentStore _store = DocumentStore();
   final InkCache _inkCache = InkCache();
   late PaperCache _paperCache;
@@ -133,6 +136,7 @@ class _NotebookPageState extends State<NotebookPage> {
         setState(() {});
       }
     });
+    _inkShader.load();
   }
 
   @override
@@ -244,13 +248,14 @@ class _NotebookPageState extends State<NotebookPage> {
       final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
       final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
       _benchmarkResult = await engine.run(
-        appVersion: appVersionRaw.isEmpty ? '1.1.0+1' : appVersionRaw,
+        appVersion: appVersionRaw.isEmpty ? '1.4.0+4' : appVersionRaw,
         buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
         gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
         deviceModel: deviceModel,
         androidVersion: androidVersion,
         refreshRateHz: _refreshRateHz,
         openglesEnabled: _openglesEnabled,
+        gpuBackend: _gpuBackend,
         perfHudEnabled: true,
         timeToFirstFrameMs: _timeToFirstFrameMs,
         shaderLoadTimeMs: _shaderLoadTimeMs,
@@ -277,14 +282,15 @@ class _NotebookPageState extends State<NotebookPage> {
     return 60.0;
   }
 
-  /// Whether the OpenGLES backend is forced (from the Android manifest
-  /// meta-data). Best-effort: not directly readable from Dart, so report the
-  /// build-time constant.
-  bool get _openglesEnabled {
-    // The io.flutter.embedding.android.ImpellerBackend meta-data is commented
-    // out in AndroidManifest.xml, so Impeller is the default on Android.
-    return false;
-  }
+  /// Whether the OpenGLES backend is forced (from the OPENGLES dart-define,
+  /// which mirrors the Android manifest ImpellerBackend meta-data).
+  /// Best-effort: not directly readable from Dart, so report the build-time
+  /// value; defaults to Impeller on Android.
+  bool get _openglesEnabled => const bool.fromEnvironment('OPENGLES');
+
+  /// The GPU rendering backend, assumed from build-time flags rather than
+  /// detected from the running engine (not directly readable from Dart).
+  String get _gpuBackend => _openglesEnabled ? 'opengles' : 'impeller';
 
   /// Copy the benchmark result JSON to the clipboard and debugPrint it.
   void _copyResults() {
@@ -294,6 +300,40 @@ class _NotebookPageState extends State<NotebookPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Results copied to clipboard')),
       );
+    }
+  }
+
+  /// Share the benchmark results (version, backend, spikes, bottlenecks,
+  /// problems) via the system share sheet.
+  Future<void> _shareResults() async {
+    if (_benchmarkResult == null) return;
+    try {
+      final result = _benchmarkResult!;
+      final text =
+          '''noat benchmark results
+app: ${result.appVersion} +${result.buildNumber}
+backend: ${result.gpuBackend}
+device: ${result.deviceModel} · Android ${result.androidVersion}
+${result.profileReport != null ? 'profile: ${result.profileReport!.bottleneck} · ${result.profileReport!.spikes.length} spikes · ${result.profileReport!.problems.length} problems · ${result.profileReport!.jankPercent.toStringAsFixed(1)}% jank' : ''}
+
+${result.toJsonString()}''';
+      await SharePlus.instance.share(
+        ShareParams(
+          text: text,
+          subject: 'noat benchmark results ${result.appVersion}',
+        ),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Share options opened')));
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to share results: $e')));
+      }
     }
   }
 
@@ -316,7 +356,7 @@ class _NotebookPageState extends State<NotebookPage> {
     }
     final averageFrameMs = totalFrames == 0 ? 0.0 : frameSum / totalFrames;
 
-    final gpuBackend = _openglesEnabled ? 'opengles' : 'impeller';
+    final gpuBackend = _gpuBackend;
     final shader = GpuShaderProfile(
       shaderLoadTimeMs: _shaderLoadTimeMs,
       firstShaderFrameMs: _timeToFirstFrameMs,
@@ -477,7 +517,11 @@ class _NotebookPageState extends State<NotebookPage> {
     // redrawn per pointer move. Only the not-yet-baked strokes are composited
     // on top of the existing image. Runs after the UI rebuild so drawing stays
     // smooth; the next frame picks up the new image.
-    await _inkCache.rebake(_document.strokes, size: _lastSize);
+    await _inkCache.rebake(
+      _document.strokes,
+      size: _lastSize,
+      inkShader: _inkShader,
+    );
     _snapshotImages();
     if (mounted) {
       setState(() {
@@ -537,15 +581,17 @@ class _NotebookPageState extends State<NotebookPage> {
         _inkCacheSize != size &&
         !_inkRebaking) {
       _inkRebaking = true;
-      _inkCache.rebake(_document.strokes, size: size).then((_) {
-        _snapshotImages();
-        if (mounted) {
-          setState(() {
-            _inkRebaking = false;
-            _inkCacheSize = size;
+      _inkCache
+          .rebake(_document.strokes, size: size, inkShader: _inkShader)
+          .then((_) {
+            _snapshotImages();
+            if (mounted) {
+              setState(() {
+                _inkRebaking = false;
+                _inkCacheSize = size;
+              });
+            }
           });
-        }
-      });
     }
 
     // Bake the paper shader to an image once it is ready; rebakes only when
@@ -629,6 +675,7 @@ class _NotebookPageState extends State<NotebookPage> {
                   finishing: _finishingPoints,
                   opacity: AppConstants.defaultInkOpacity,
                   repaint: _liveVersion,
+                  inkShader: _inkShader,
                 ),
               ),
             ),
@@ -658,6 +705,7 @@ class _NotebookPageState extends State<NotebookPage> {
               _BenchmarkResultsOverlay(
                 result: _benchmarkResult!,
                 onCopy: _copyResults,
+                onShare: _shareResults,
                 onClose: () => setState(() => _benchmarkResult = null),
               ),
             // Compare panel (PERF_HUD only).
@@ -831,6 +879,7 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
     await _page._inkCache.rebake(
       _page._document.strokes,
       size: _page._lastSize,
+      inkShader: _page._inkShader,
     );
     _page._snapshotImages();
   }
@@ -856,7 +905,11 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
   @override
   Future<double> measureBakeTime(List<InkStroke> strokes) async {
     final stopwatch = Stopwatch()..start();
-    await _page._inkCache.rebake(strokes, size: _page._lastSize);
+    await _page._inkCache.rebake(
+      strokes,
+      size: _page._lastSize,
+      inkShader: _page._inkShader,
+    );
     stopwatch.stop();
     _page._snapshotImages();
     return stopwatch.elapsedMilliseconds.toDouble();
@@ -921,11 +974,13 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
 class _BenchmarkResultsOverlay extends StatelessWidget {
   final BenchmarkResult result;
   final VoidCallback onCopy;
+  final VoidCallback onShare;
   final VoidCallback onClose;
 
   const _BenchmarkResultsOverlay({
     required this.result,
     required this.onCopy,
+    required this.onShare,
     required this.onClose,
   });
 
@@ -954,6 +1009,11 @@ class _BenchmarkResultsOverlay extends StatelessWidget {
                     icon: const Icon(Icons.copy, color: Colors.white),
                     tooltip: 'Copy results to clipboard',
                     onPressed: onCopy,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.share, color: Colors.white),
+                    tooltip: 'Share results (version, problems)',
+                    onPressed: onShare,
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.white),

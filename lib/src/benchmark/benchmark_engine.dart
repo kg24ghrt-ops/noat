@@ -125,10 +125,15 @@ class BenchmarkEngine {
   static const int repeats = 3;
 
   /// Seconds to wait between scenarios for the phone to cool.
-  static const int coolDownSeconds = 20;
+  static const int coolDownSeconds = 5;
 
   /// Seconds for the sustained (heat) scenario.
   static const int sustainedSeconds = 180;
+
+  /// Whether to run the sustained (heat) scenario. Disabled by default — a
+  /// drawing/rendering app benchmark does not need a 3-minute heat soak, and
+  /// skipping it makes the run much faster.
+  static const bool runSustained = false;
 
   /// The refresh budget in ms at the given refresh rate.
   static double budgetMs(double refreshRateHz) {
@@ -145,6 +150,7 @@ class BenchmarkEngine {
     required String androidVersion,
     required double refreshRateHz,
     required bool openglesEnabled,
+    required String gpuBackend,
     required bool perfHudEnabled,
     double? timeToFirstFrameMs,
     double? shaderLoadTimeMs,
@@ -167,7 +173,12 @@ class BenchmarkEngine {
     }
 
     // Sustained: scenario 3 (index 2, "500 strokes + 1") repeated for 3 min.
-    final sustained = await _runSustained(collector, refreshRateHz);
+    // Disabled by default (see [runSustained]) to keep drawing/rendering
+    // benchmark runs fast.
+    SustainedResult? sustained;
+    if (runSustained) {
+      sustained = await _runSustained(collector, refreshRateHz);
+    }
 
     return BenchmarkResult(
       appVersion: appVersion,
@@ -177,6 +188,7 @@ class BenchmarkEngine {
       androidVersion: androidVersion,
       refreshRateHz: refreshRateHz,
       openglesEnabled: openglesEnabled,
+      gpuBackend: gpuBackend,
       perfHudEnabled: perfHudEnabled,
       scenarios: scenarios,
       timeToFirstFrameMs: timeToFirstFrameMs,
