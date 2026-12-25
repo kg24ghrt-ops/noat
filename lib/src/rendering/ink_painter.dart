@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 import '../core/constants.dart';
+import 'ink_shader.dart';
 import 'stroke_builder.dart';
 
 /// Renders handwritten ink strokes.
@@ -43,12 +44,18 @@ class InkPainter extends CustomPainter {
   /// for a softer, diffused look.
   final double diffuserSigma;
 
+  /// The GPU ink fragment shader, if any. When set and ready, live and
+  /// finishing strokes are drawn through [ink.frag] so the ink color is
+  /// modulated with paper-fiber noise on the GPU instead of a flat color.
+  final InkShader? inkShader;
+
   InkPainter({
     this.finished,
     required this.live,
     this.finishing,
     this.opacity = 0.9,
     this.diffuserSigma = 0.0,
+    this.inkShader,
     super.repaint,
   });
 
@@ -80,10 +87,16 @@ class InkPainter extends CustomPainter {
       canvas.drawImageRect(finished!, src, dst, Paint());
     }
 
-    // Live stroke: GPU-powered via drawVertices, built incrementally.
+    // Live stroke: GPU-powered via drawVertices. When [inkShader] is ready the
+    // stroke is drawn through the ink fragment shader (color + paper-fiber
+    // grain on the GPU); otherwise it falls back to a flat vertex-colored draw.
     if (live.pointCount >= 2) {
       for (final vertices in live.build()) {
-        canvas.drawVertices(vertices, BlendMode.srcOver, _paint(opacity));
+        canvas.drawVertices(
+          vertices,
+          BlendMode.srcOver,
+          _verticesPaint(opacity, size),
+        );
         vertices.dispose();
       }
     }
@@ -94,7 +107,11 @@ class InkPainter extends CustomPainter {
     if (finishing != null && finishing.length >= 2) {
       final vertices = _buildVertices(finishing, opacity);
       for (final v in vertices) {
-        canvas.drawVertices(v, BlendMode.srcOver, _paint(opacity));
+        canvas.drawVertices(
+          v,
+          BlendMode.srcOver,
+          _verticesPaint(opacity, size),
+        );
         v.dispose();
       }
     }
@@ -103,6 +120,17 @@ class InkPainter extends CustomPainter {
   Paint _paint(double opacity) => Paint()
     ..color = Colors.white
     ..blendMode = BlendMode.srcOver;
+
+  /// Paint for a stroke draw call. Uses the GPU ink shader when available,
+  /// falling back to a flat color so the painter still works without a shader.
+  Paint _verticesPaint(double opacity, ui.Size viewport) {
+    final shader = inkShader;
+    if (shader != null && shader.isReady) {
+      shader.applyUniforms(AppConstants.defaultInkColor, opacity, viewport);
+      return Paint()..shader = shader.shader;
+    }
+    return _paint(opacity);
+  }
 
   List<ui.Vertices> _buildVertices(List<ui.Offset> points, double opacity) {
     final builder = StrokeBuilder(
@@ -121,5 +149,6 @@ class InkPainter extends CustomPainter {
       old.finished != finished ||
       old.finishing != finishing ||
       old.opacity != opacity ||
-      old.diffuserSigma != diffuserSigma;
+      old.diffuserSigma != diffuserSigma ||
+      old.inkShader != inkShader;
 }

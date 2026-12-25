@@ -17,6 +17,7 @@ import '../../benchmark/seeded_strokes.dart';
 import '../../core/constants.dart';
 import '../../rendering/ink_cache.dart';
 import '../../rendering/ink_painter.dart';
+import '../../rendering/ink_shader.dart';
 import '../../rendering/paper_cache.dart';
 import '../../rendering/paper_painter.dart';
 import '../../rendering/perf_hud.dart';
@@ -46,6 +47,7 @@ class _NotebookPageState extends State<NotebookPage> {
   static const bool _perfHud = bool.fromEnvironment('PERF_HUD');
 
   final PaperShader _paperShader = PaperShader();
+  final InkShader _inkShader = InkShader();
   final DocumentStore _store = DocumentStore();
   final InkCache _inkCache = InkCache();
   late PaperCache _paperCache;
@@ -134,6 +136,7 @@ class _NotebookPageState extends State<NotebookPage> {
         setState(() {});
       }
     });
+    _inkShader.load();
   }
 
   @override
@@ -245,7 +248,7 @@ class _NotebookPageState extends State<NotebookPage> {
       final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
       final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
       _benchmarkResult = await engine.run(
-        appVersion: appVersionRaw.isEmpty ? '1.3.0+3' : appVersionRaw,
+        appVersion: appVersionRaw.isEmpty ? '1.4.0+4' : appVersionRaw,
         buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
         gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
         deviceModel: deviceModel,
@@ -666,6 +669,7 @@ ${result.toJsonString()}''';
                   opacity: AppConstants.defaultInkOpacity,
                   repaint: _liveVersion,
                   diffuserSigma: 2.0,
+                  inkShader: _inkShader,
                 ),
               ),
             ),

@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 1.4.0 - 2026-12-25
+
+### Added
+- Ink is now powered by a GPU fragment shader: `InkShader` loads `shaders/ink.frag` and `InkPainter` draws live/finishing strokes through it, modulating ink color with paper-fiber noise on the GPU
+- CI derives `APP_VERSION` from pubspec.yaml instead of a hardcoded constant (fixes the stale 1.1.0 in the profile build)
+
+### Changed
+- Bumped version to 1.4.0+4
+
 ## 1.3.0 - 2026-12-25
 
 ### Added
