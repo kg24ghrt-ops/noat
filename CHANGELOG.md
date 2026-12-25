@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 1.5.0 - 2026-12-25
+
+### Added
+- Save drawings to the device gallery/photos as a PNG image
+- Paper types calibrated to realistic physical sizes (B5 176×250mm, A4 210×297mm, A5 148×210mm) with realistic line spacing
+- Full page rendering at physical paper size instead of viewport size
+- Pinch-to-zoom and pan navigation via InteractiveViewer (navigate mode toggle in app bar)
+
+### Changed
+- Bumped version to 1.5.0+5
+
 ## 1.4.2 - 2026-12-25
 
 ### Fixed

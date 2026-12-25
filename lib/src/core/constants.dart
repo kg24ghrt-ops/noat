@@ -10,6 +10,18 @@ class AppConstants {
   /// Default file name used for document persistence.
   static const String documentFileName = 'noat_document.json';
 
+  /// Default physical paper width in millimetres (B5).
+  static const double defaultPaperWidthMm = 176.0;
+
+  /// Default physical paper height in millimetres (B5).
+  static const double defaultPaperHeightMm = 250.0;
+
+  /// Conversion factor from millimetres to logical pixels.
+  ///
+  /// Uses the Flutter baseline of 160 logical pixels per inch:
+  ///   logicalPixels = mm * (160 / 25.4)
+  static const double mmToLogicalPixels = 160.0 / 25.4;
+
   /// Default warm off-white B5 notebook paper color.
   static const Color defaultPaperColor = Color(0xFFFCF9F0);
 

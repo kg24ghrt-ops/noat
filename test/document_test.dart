@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:noat/src/core/constants.dart';
 import 'package:noat/src/features/notebook/document.dart';
 import 'package:noat/src/features/notebook/paper_style.dart';
 
@@ -77,8 +78,8 @@ void main() {
     test('b5Ruled preset is ruled with B5-appropriate spacing', () {
       final style = PaperStyles.b5Ruled();
       expect(style.style, PaperStyle.ruled);
-      expect(style.lineSpacing, 28.0);
-      expect(style.marginX, 56.0);
+      expect(style.lineSpacing, 7.0 * AppConstants.mmToLogicalPixels);
+      expect(style.marginX, 15.0 * AppConstants.mmToLogicalPixels);
     });
 
     test('blank and grid presets differ', () {

@@ -36,6 +36,12 @@ class PaperStyleConfig {
   /// Edge vignette intensity (0..1).
   final double edge;
 
+  /// Physical paper width in millimetres.
+  final double widthMm;
+
+  /// Physical paper height in millimetres.
+  final double heightMm;
+
   const PaperStyleConfig({
     required this.style,
     this.lineSpacing = AppConstants.defaultLineSpacing,
@@ -46,7 +52,18 @@ class PaperStyleConfig {
     this.grain = AppConstants.defaultGrain,
     this.crease = AppConstants.defaultCrease,
     this.edge = AppConstants.defaultEdge,
+    this.widthMm = AppConstants.defaultPaperWidthMm,
+    this.heightMm = AppConstants.defaultPaperHeightMm,
   });
+
+  /// Returns the page size in logical pixels for the given [devicePixelRatio].
+  ///
+  /// Converts the physical millimetre dimensions to logical pixels using the
+  /// Flutter baseline of 160 logical pixels per inch.
+  Size pageSize(double devicePixelRatio) {
+    final logicalPixelsPerMm = 160.0 / 25.4;
+    return Size(widthMm * logicalPixelsPerMm, heightMm * logicalPixelsPerMm);
+  }
 
   PaperStyleConfig copyWith({
     PaperStyle? style,
@@ -58,6 +75,8 @@ class PaperStyleConfig {
     double? grain,
     double? crease,
     double? edge,
+    double? widthMm,
+    double? heightMm,
   }) {
     return PaperStyleConfig(
       style: style ?? this.style,
@@ -69,6 +88,8 @@ class PaperStyleConfig {
       grain: grain ?? this.grain,
       crease: crease ?? this.crease,
       edge: edge ?? this.edge,
+      widthMm: widthMm ?? this.widthMm,
+      heightMm: heightMm ?? this.heightMm,
     );
   }
 
@@ -85,7 +106,9 @@ class PaperStyleConfig {
           marginColor == other.marginColor &&
           grain == other.grain &&
           crease == other.crease &&
-          edge == other.edge;
+          edge == other.edge &&
+          widthMm == other.widthMm &&
+          heightMm == other.heightMm;
 
   @override
   int get hashCode => Object.hash(
@@ -98,6 +121,8 @@ class PaperStyleConfig {
     grain,
     crease,
     edge,
+    widthMm,
+    heightMm,
   );
 }
 
@@ -106,55 +131,63 @@ class PaperStyles {
   PaperStyles._();
 
   /// Default B5 Asian notebook paper: ruled, warm off-white, soft blue rules,
-  /// red margin line, subtle grain and crease.
+  /// red margin line, subtle grain and crease. B5 = 176 × 250 mm.
   static PaperStyleConfig b5Ruled() => const PaperStyleConfig(
     style: PaperStyle.ruled,
-    lineSpacing: 28.0,
-    marginX: 56.0,
+    lineSpacing: 7.0 * AppConstants.mmToLogicalPixels,
+    marginX: 15.0 * AppConstants.mmToLogicalPixels,
     paperColor: Color(0xFFFCF9F0),
     ruleColor: Color(0xFF8FA3D8),
     marginColor: Color(0xFFC94545),
     grain: 1.0,
     crease: 0.45,
     edge: 0.55,
+    widthMm: 176.0,
+    heightMm: 250.0,
   );
 
-  /// Generic ruled paper with wider spacing.
+  /// Generic ruled paper (A4): 210 × 297 mm with 8 mm ruled spacing.
   static PaperStyleConfig ruled() => const PaperStyleConfig(
     style: PaperStyle.ruled,
-    lineSpacing: 34.0,
-    marginX: 64.0,
+    lineSpacing: 8.0 * AppConstants.mmToLogicalPixels,
+    marginX: 20.0 * AppConstants.mmToLogicalPixels,
     paperColor: Color(0xFFFCF9F0),
     ruleColor: Color(0xFF8FA3D8),
     marginColor: Color(0xFFC94545),
     grain: 1.0,
     crease: 0.4,
     edge: 0.5,
+    widthMm: 210.0,
+    heightMm: 297.0,
   );
 
-  /// Blank paper (no ruling).
+  /// Blank paper (B5): 176 × 250 mm with no ruling.
   static PaperStyleConfig blank() => const PaperStyleConfig(
     style: PaperStyle.blank,
-    lineSpacing: 28.0,
-    marginX: 56.0,
+    lineSpacing: 7.0 * AppConstants.mmToLogicalPixels,
+    marginX: 15.0 * AppConstants.mmToLogicalPixels,
     paperColor: Color(0xFFFCF9F0),
     ruleColor: Color(0xFF8FA3D8),
     marginColor: Color(0xFFC94545),
     grain: 1.0,
     crease: 0.45,
     edge: 0.55,
+    widthMm: 176.0,
+    heightMm: 250.0,
   );
 
-  /// Graph/grid paper.
+  /// Graph/grid paper (A5): 148 × 210 mm with 5 mm grid spacing.
   static PaperStyleConfig grid() => const PaperStyleConfig(
     style: PaperStyle.grid,
-    lineSpacing: 24.0,
-    marginX: 56.0,
+    lineSpacing: 5.0 * AppConstants.mmToLogicalPixels,
+    marginX: 12.0 * AppConstants.mmToLogicalPixels,
     paperColor: Color(0xFFFCF9F0),
     ruleColor: Color(0xFF8FA3D8),
     marginColor: Color(0xFFC94545),
     grain: 0.8,
     crease: 0.35,
     edge: 0.5,
+    widthMm: 148.0,
+    heightMm: 210.0,
   );
 }
