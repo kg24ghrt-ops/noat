@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
+import 'package:image_gallery_saver_plus/image_gallery_saver_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -48,12 +50,19 @@ class _NotebookPageState extends State<NotebookPage> {
   /// App version from the `APP_VERSION` dart-define, which CI derives from
   /// pubspec.yaml. Falls back to `_appVersionFallback` when undefined (e.g.
   /// local runs without dart-define); keep the fallback in sync with pubspec.
-  static const String _appVersionFallback = '1.4.2+4';
+  static const String _appVersionFallback = '1.5.1+6';
 
   String get _appVersion {
     final defined = const String.fromEnvironment('APP_VERSION');
     return defined.isNotEmpty ? defined : _appVersionFallback;
   }
+
+  /// Key for the [RepaintBoundary] wrapping the page, used to capture the
+  /// full page (paper + ink) as an image for saving to the gallery.
+  final GlobalKey _pageKey = GlobalKey();
+
+  /// Whether the user is in navigate mode (pinch-to-zoom, pan) vs draw mode.
+  bool _navigateMode = false;
 
   final PaperShader _paperShader = PaperShader();
 
@@ -207,6 +216,7 @@ class _NotebookPageState extends State<NotebookPage> {
       final loaded = await _store.load();
       if (loaded != null) {
         setState(() => _document = loaded);
+        _inkCacheSize = null; // force ink cache rebake on next build
       }
     } on DocumentStoreException catch (error) {
       // Never silently swallow; surface to the user via a snackbar on next
@@ -219,12 +229,18 @@ class _NotebookPageState extends State<NotebookPage> {
     }
   }
 
+  /// Whether a persist is queued because another save was in flight.
+  bool _pendingPersist = false;
+
   /// Persists the current document.
   ///
   /// JSON encoding runs on a background isolate so the UI thread is not blocked
-  /// while encoding a large document.
+  /// while encoding a large document. If a save is already in flight, the call
+  /// is queued and runs immediately after the current save completes, so no
+  /// persisted state is ever dropped.
   Future<void> _persist() async {
     if (_isSaving) {
+      _pendingPersist = true;
       return;
     }
     setState(() => _isSaving = true);
@@ -239,6 +255,12 @@ class _NotebookPageState extends State<NotebookPage> {
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
+      }
+      // Run a queued persist so that concurrent calls (e.g. clear or style
+      // change during save) are not dropped.
+      if (_pendingPersist) {
+        _pendingPersist = false;
+        await _persist();
       }
     }
   }
@@ -507,6 +529,56 @@ ${result.toJsonString()}''';
     }
   }
 
+  /// Captures the full page (paper + ink) and saves it to the device gallery.
+  ///
+  /// Renders the page at 3x the logical pixel density for a sharp output image,
+  /// then writes the PNG to the system photo library via
+  /// [image_gallery_saver_plus].
+  Future<void> _saveToGallery() async {
+    final boundary = _pageKey.currentContext;
+    if (boundary == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Unable to capture page')));
+      }
+      return;
+    }
+
+    try {
+      final image = await (boundary.findRenderObject() as RenderRepaintBoundary)
+          .toImage(pixelRatio: 3.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) {
+        throw Exception('Failed to encode page image');
+      }
+
+      final result = await ImageGallerySaverPlus.saveImage(
+        byteData.buffer.asUint8List(),
+        name: 'noat_${DateTime.now().millisecondsSinceEpoch}',
+      );
+
+      if (mounted) {
+        final success = result['isSuccess'] == true;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              success
+                  ? 'Saved to gallery'
+                  : 'Failed to save to gallery: ${result['message']}',
+            ),
+          ),
+        );
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save to gallery: $e')),
+        );
+      }
+    }
+  }
+
   String _safeFileName(String name) =>
       name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_').toLowerCase();
 
@@ -623,7 +695,7 @@ ${result.toJsonString()}''';
   /// Viewport size last seen in [build], used to size the ink cache image.
   Size _lastSize = Size.zero;
 
-  void _clear() {
+  Future<void> _clear() async {
     _liveBuilder.reset();
     _finishingPoints = null;
     _finishingToken = 0;
@@ -634,10 +706,10 @@ ${result.toJsonString()}''';
     setState(() {
       _document = _document.cleared();
     });
-    _persist();
+    await _persist();
   }
 
-  void _setPaperStyle(PaperStyleConfig style) {
+  Future<void> _setPaperStyle(PaperStyleConfig style) async {
     // Do NOT clear the ink cache here: finished ink is drawn on top of the
     // paper and its pixels are independent of the paper base. Clearing it made
     // every existing stroke invisible until the next stroke ended. Only the
@@ -647,11 +719,152 @@ ${result.toJsonString()}''';
     setState(() {
       _document = _document.copyWith(paperStyle: style);
     });
-    _persist();
+    await _persist();
   }
 
   @override
   Widget build(BuildContext context) {
+    // The page is rendered at its physical paper size (calibrated in mm),
+    /// independent of the viewport. The user navigates it with pinch-to-zoom
+    /// and pan.
+    final dpr = View.of(context).devicePixelRatio;
+    final pageSize = _document.paperStyle.pageSize(dpr);
+    _lastSize = pageSize;
+
+    // Bake the paper shader to an image once it is ready; rebakes only when
+    // style/page size changes. The shader does not re-run every frame.
+    if (_paperShader.isReady && _paperCache.image == null && !_paperBaking) {
+      _paperBaking = true;
+      _paperCache.rebake(_document.paperStyle, pageSize).then((_) {
+        _snapshotImages();
+        if (mounted) {
+          setState(() => _paperBaking = false);
+        }
+      });
+    }
+
+    // Rebind the ink cache when the page size changes (e.g. after switching
+    // paper styles), or after document load so saved strokes are visible
+    // immediately instead of waiting for the next stroke end.
+    final needRebake = _inkCache.image == null
+        ? _document.strokes.isNotEmpty
+        : _inkCacheSize != null && _inkCacheSize != pageSize;
+    if (needRebake && !_inkRebaking) {
+      _inkRebaking = true;
+      _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
+        _snapshotImages();
+        if (mounted) {
+          setState(() {
+            _inkRebaking = false;
+            _inkCacheSize = pageSize;
+          });
+        }
+      });
+    }
+
+    final pageContent = RepaintBoundary(
+      key: _pageKey,
+      child: SizedBox(
+        width: pageSize.width,
+        height: pageSize.height,
+        child: Stack(
+          children: [
+            // GPU paper surface (cached behind its own repaint boundary).
+            RepaintBoundary(
+              child: CustomPaint(
+                size: pageSize,
+                painter: PaperPainter(
+                  cache: _paperCache,
+                  shader: _paperShader,
+                  style: _document.paperStyle,
+                  viewport: pageSize,
+                ),
+              ),
+            ),
+            // Ink layer: finished strokes cached as a single image; only the
+            // live stroke is re-issued per pointer move. The painter repaints
+            // via [repaint] when [_liveVersion] changes, without rebuilding
+            // the widget tree per move.
+            RepaintBoundary(
+              child: CustomPaint(
+                size: pageSize,
+                painter: InkPainter(
+                  finished: _inkCache.image,
+                  live: _liveBuilder,
+                  finishing: _finishingPoints,
+                  opacity: AppConstants.defaultInkOpacity,
+                  repaint: _liveVersion,
+                ),
+              ),
+            ),
+            // Saving indicator.
+            if (_isSaving)
+              Positioned(
+                bottom: 16,
+                right: 16,
+                child: Material(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text(
+                      'Saving...',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+            // Frame-timing HUD (PERF_HUD builds only).
+            if (_perfHud) PerfHud(appVersion: _appVersion),
+            // Benchmark instructions (PERF_HUD only).
+            if (_perfHud) const BenchmarkInstructions(),
+            // Benchmark progress indicator (PERF_HUD only).
+            if (_perfHud && _benchmarkProgress != null)
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.75),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      _benchmarkProgress!,
+                      style: const TextStyle(
+                        color: Colors.cyan,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            // Benchmark results overlay (PERF_HUD only).
+            // Kept in memory after closing; reopen with the "Last results" button.
+            if (_perfHud && _benchmarkResult != null && _showLastResults)
+              _BenchmarkResultsOverlay(
+                result: _benchmarkResult!,
+                onCopy: _copyResults,
+                onShare: _shareResults,
+                onClose: () => setState(() => _showLastResults = false),
+              ),
+            // Compare panel (PERF_HUD only).
+            if (_perfHud && _showComparePanel)
+              _ComparePanel(
+                onClose: () => setState(() => _showComparePanel = false),
+              ),
+            // Save-look preview (PERF_HUD only).
+            if (_perfHud && _saveLookBytes != null)
+              _SaveLookPreview(
+                bytes: _saveLookBytes!,
+                onClose: () => setState(() => _saveLookBytes = null),
+              ),
+          ],
+        ),
+      ),
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('noat'),
@@ -661,6 +874,18 @@ ${result.toJsonString()}''';
             icon: const Icon(Icons.brush),
             tooltip: 'Clear page',
             onPressed: _isSaving ? null : _clear,
+          ),
+          IconButton(
+            icon: Icon(_navigateMode ? Icons.drive_file_move : Icons.edit),
+            tooltip: _navigateMode ? 'Draw mode' : 'Navigate mode',
+            onPressed: _isSaving || _isBenchmarking
+                ? null
+                : () => setState(() => _navigateMode = !_navigateMode),
+          ),
+          IconButton(
+            icon: const Icon(Icons.photo_library),
+            tooltip: 'Save to gallery',
+            onPressed: _isSaving || _isBenchmarking ? null : _saveToGallery,
           ),
           if (_perfHud)
             IconButton(
@@ -712,147 +937,22 @@ ${result.toJsonString()}''';
             ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final pageSize = constraints.biggest;
-          _lastSize = pageSize;
-
-          // Rebind the ink cache when the viewport size changes (rotation/resize)
-          // instead of stretching a stale baked image. A full rebake is forced at
-          // the new logical size. The page size is the body size (below the status
-          // bar and AppBar), not the full-screen MediaQuery size, so baked strokes
-          // are not squashed vertically when drawn into the shorter body.
-          if (_inkCache.image != null &&
-              _inkCacheSize != null &&
-              _inkCacheSize != pageSize &&
-              !_inkRebaking) {
-            _inkRebaking = true;
-            _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
-              _snapshotImages();
-              if (mounted) {
-                setState(() {
-                  _inkRebaking = false;
-                  _inkCacheSize = pageSize;
-                });
-              }
-            });
-          }
-
-          // Bake the paper shader to an image once it is ready; rebakes only when
-          // style/viewport change. The shader does not re-run every frame.
-          if (_paperShader.isReady &&
-              _paperCache.image == null &&
-              !_paperBaking) {
-            _paperBaking = true;
-            _paperCache.rebake(_document.paperStyle, pageSize).then((_) {
-              _snapshotImages();
-              setState(() => _paperBaking = false);
-            });
-          }
-
-          return GestureDetector(
-            onPanStart: (details) =>
-                _startStroke(details.localPosition, pageSize),
-            onPanUpdate: (details) =>
-                _addPoint(details.localPosition, pageSize),
-            onPanEnd: (_) => _endStroke(),
-            child: Stack(
-              children: [
-                // GPU paper surface (cached behind its own repaint boundary).
-                RepaintBoundary(
-                  child: CustomPaint(
-                    size: pageSize,
-                    painter: PaperPainter(
-                      cache: _paperCache,
-                      shader: _paperShader,
-                      style: _document.paperStyle,
-                      viewport: pageSize,
-                    ),
-                  ),
-                ),
-                // Ink layer: finished strokes cached as a single image; only the
-                // live stroke is re-issued per pointer move. The painter repaints
-                // via [repaint] when [_liveVersion] changes, without rebuilding
-                // the widget tree per move.
-                RepaintBoundary(
-                  child: CustomPaint(
-                    size: pageSize,
-                    painter: InkPainter(
-                      finished: _inkCache.image,
-                      live: _liveBuilder,
-                      finishing: _finishingPoints,
-                      opacity: AppConstants.defaultInkOpacity,
-                      repaint: _liveVersion,
-                    ),
-                  ),
-                ),
-                // Saving indicator.
-                if (_isSaving)
-                  Positioned(
-                    bottom: 16,
-                    right: 16,
-                    child: Material(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(8),
-                      child: const Padding(
-                        padding: EdgeInsets.all(8),
-                        child: Text(
-                          'Saving...',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                      ),
-                    ),
-                  ),
-                // Frame-timing HUD (PERF_HUD builds only).
-                if (_perfHud) PerfHud(appVersion: _appVersion),
-                // Benchmark instructions (PERF_HUD only).
-                if (_perfHud) const BenchmarkInstructions(),
-                // Benchmark progress indicator (PERF_HUD only).
-                if (_perfHud && _benchmarkProgress != null)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Material(
-                      color: Colors.black.withValues(alpha: 0.75),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                          _benchmarkProgress!,
-                          style: const TextStyle(
-                            color: Colors.cyan,
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                // Benchmark results overlay (PERF_HUD only).
-                // Kept in memory after closing; reopen with the "Last results" button.
-                if (_perfHud && _benchmarkResult != null && _showLastResults)
-                  _BenchmarkResultsOverlay(
-                    result: _benchmarkResult!,
-                    onCopy: _copyResults,
-                    onShare: _shareResults,
-                    onClose: () => setState(() => _showLastResults = false),
-                  ),
-                // Compare panel (PERF_HUD only).
-                if (_perfHud && _showComparePanel)
-                  _ComparePanel(
-                    onClose: () => setState(() => _showComparePanel = false),
-                  ),
-                // Save-look preview (PERF_HUD only).
-                if (_perfHud && _saveLookBytes != null)
-                  _SaveLookPreview(
-                    bytes: _saveLookBytes!,
-                    onClose: () => setState(() => _saveLookBytes = null),
-                  ),
-              ],
-            ),
-          );
-        },
+      body: InteractiveViewer(
+        panEnabled: _navigateMode,
+        scaleEnabled: _navigateMode,
+        minScale: 0.25,
+        maxScale: 4.0,
+        boundaryMargin: const EdgeInsets.all(100),
+        child: _navigateMode
+            ? pageContent
+            : GestureDetector(
+                onPanStart: (details) =>
+                    _startStroke(details.localPosition, pageSize),
+                onPanUpdate: (details) =>
+                    _addPoint(details.localPosition, pageSize),
+                onPanEnd: (_) => _endStroke(),
+                child: pageContent,
+              ),
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
       floatingActionButton: FloatingActionButton.extended(
@@ -869,7 +969,7 @@ ${result.toJsonString()}''';
       builder: (context) => _PaperStyleSheet(document: _document),
     );
     if (result != null) {
-      _setPaperStyle(result);
+      await _setPaperStyle(result);
     }
   }
 }
@@ -1017,14 +1117,14 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
 
   @override
   Future<void> clearPage() async {
-    _page._clear();
+    await _page._clear();
     _page._snapshotImages();
   }
 
   @override
   Future<double?> setPaperStyle(PaperStyleConfig style) async {
     final stopwatch = Stopwatch()..start();
-    _page._setPaperStyle(style);
+    await _page._setPaperStyle(style);
     // Wait for the paper rebake to complete.
     while (_page._paperBaking) {
       await Future.delayed(const Duration(milliseconds: 5));

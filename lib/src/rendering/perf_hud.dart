@@ -27,6 +27,10 @@ class _PerfHudState extends State<PerfHud> {
   final List<double> _rasterMs = <double>[];
   double _worstFrameMs = 0.0;
 
+  /// Set to true once [dispose] has started, to prevent setState after the
+  /// callback has been removed but is still executing on another frame.
+  bool _disposed = false;
+
   @override
   void initState() {
     super.initState();
@@ -36,13 +40,14 @@ class _PerfHudState extends State<PerfHud> {
 
   @override
   void dispose() {
+    _disposed = true;
     // ignore: deprecated_member_use
     SchedulerBinding.instance.removeTimingsCallback(_onTiming);
     super.dispose();
   }
 
   void _onTiming(List<FrameTiming> timings) {
-    if (!mounted) return;
+    if (!mounted || _disposed) return;
     for (final timing in timings) {
       final build = timing.buildDuration.inMicroseconds / 1000.0;
       final raster = timing.rasterDuration.inMicroseconds / 1000.0;

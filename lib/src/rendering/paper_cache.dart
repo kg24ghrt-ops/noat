@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
+import '../core/constants.dart';
 import '../features/notebook/paper_style.dart';
 import 'paper_shader.dart';
 
@@ -38,8 +39,11 @@ class PaperCache {
     }
     shader.applyUniforms(style, viewport);
 
-    final width = viewport.width.toInt();
-    final height = viewport.height.toInt();
+    // Cap the render dimension so high-DPR devices don't bake excessively
+    // large images (risking OOM on low-memory devices).
+    final effectiveDpr = effectiveRenderDpr(viewport.width, viewport.height);
+    final width = (viewport.width * effectiveDpr).round();
+    final height = (viewport.height * effectiveDpr).round();
     if (width <= 0 || height <= 0) {
       return;
     }

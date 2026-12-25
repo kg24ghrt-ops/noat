@@ -79,10 +79,14 @@ class InkCache {
 
     final token = ++_token;
 
-    // ignore: deprecated_member_use
-    final dpr = ui.window.devicePixelRatio.clamp(1.0, 4.0);
-    final renderWidth = (width * dpr).round();
-    final renderHeight = (height * dpr).round();
+    // Cap the render dimension so high-DPR devices don't bake excessively
+    // large images (risking OOM on low-memory devices).
+    final effectiveDpr = effectiveRenderDpr(
+      width.toDouble(),
+      height.toDouble(),
+    );
+    final renderWidth = (width * effectiveDpr).round();
+    final renderHeight = (height * effectiveDpr).round();
     if (renderWidth <= 0 || renderHeight <= 0) {
       return;
     }
