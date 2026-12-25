@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 1.5.1 - 2026-12-25
+
+### Fixed
+- Saved strokes now visible immediately after document load (ink cache rebakes on load)
+- Persisted state no longer lost when clearing page or switching style during save (persist calls are queued)
+- Render image size capped to prevent OOM on low-memory devices (max 2048 px render dimension)
+- Perf HUD setState-after-dispose race condition fixed with disposed flag
+
+### Changed
+- Bumped version to 1.5.1+6
+
 ## 1.5.0 - 2026-12-25
 
 ### Added

@@ -50,7 +50,7 @@ class _NotebookPageState extends State<NotebookPage> {
   /// App version from the `APP_VERSION` dart-define, which CI derives from
   /// pubspec.yaml. Falls back to `_appVersionFallback` when undefined (e.g.
   /// local runs without dart-define); keep the fallback in sync with pubspec.
-  static const String _appVersionFallback = '1.5.0+5';
+  static const String _appVersionFallback = '1.5.1+6';
 
   String get _appVersion {
     final defined = const String.fromEnvironment('APP_VERSION');
@@ -216,6 +216,7 @@ class _NotebookPageState extends State<NotebookPage> {
       final loaded = await _store.load();
       if (loaded != null) {
         setState(() => _document = loaded);
+        _inkCacheSize = null; // force ink cache rebake on next build
       }
     } on DocumentStoreException catch (error) {
       // Never silently swallow; surface to the user via a snackbar on next
@@ -228,12 +229,18 @@ class _NotebookPageState extends State<NotebookPage> {
     }
   }
 
+  /// Whether a persist is queued because another save was in flight.
+  bool _pendingPersist = false;
+
   /// Persists the current document.
   ///
   /// JSON encoding runs on a background isolate so the UI thread is not blocked
-  /// while encoding a large document.
+  /// while encoding a large document. If a save is already in flight, the call
+  /// is queued and runs immediately after the current save completes, so no
+  /// persisted state is ever dropped.
   Future<void> _persist() async {
     if (_isSaving) {
+      _pendingPersist = true;
       return;
     }
     setState(() => _isSaving = true);
@@ -248,6 +255,12 @@ class _NotebookPageState extends State<NotebookPage> {
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
+      }
+      // Run a queued persist so that concurrent calls (e.g. clear or style
+      // change during save) are not dropped.
+      if (_pendingPersist) {
+        _pendingPersist = false;
+        await _persist();
       }
     }
   }
@@ -682,7 +695,7 @@ ${result.toJsonString()}''';
   /// Viewport size last seen in [build], used to size the ink cache image.
   Size _lastSize = Size.zero;
 
-  void _clear() {
+  Future<void> _clear() async {
     _liveBuilder.reset();
     _finishingPoints = null;
     _finishingToken = 0;
@@ -693,10 +706,10 @@ ${result.toJsonString()}''';
     setState(() {
       _document = _document.cleared();
     });
-    _persist();
+    await _persist();
   }
 
-  void _setPaperStyle(PaperStyleConfig style) {
+  Future<void> _setPaperStyle(PaperStyleConfig style) async {
     // Do NOT clear the ink cache here: finished ink is drawn on top of the
     // paper and its pixels are independent of the paper base. Clearing it made
     // every existing stroke invisible until the next stroke ended. Only the
@@ -706,7 +719,7 @@ ${result.toJsonString()}''';
     setState(() {
       _document = _document.copyWith(paperStyle: style);
     });
-    _persist();
+    await _persist();
   }
 
   @override
@@ -735,6 +748,23 @@ ${result.toJsonString()}''';
     if (_inkCache.image != null &&
         _inkCacheSize != null &&
         _inkCacheSize != pageSize &&
+        !_inkRebaking) {
+      _inkRebaking = true;
+      _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
+        _snapshotImages();
+        if (mounted) {
+          setState(() {
+            _inkRebaking = false;
+            _inkCacheSize = pageSize;
+          });
+        }
+      });
+    }
+
+    // Rebind the ink cache after document load so saved strokes are visible
+    // immediately instead of waiting for the next stroke end.
+    if (_inkCache.image == null &&
+        _document.strokes.isNotEmpty &&
         !_inkRebaking) {
       _inkRebaking = true;
       _inkCache.rebake(_document.strokes, size: pageSize).then((_) {
@@ -955,7 +985,7 @@ ${result.toJsonString()}''';
       builder: (context) => _PaperStyleSheet(document: _document),
     );
     if (result != null) {
-      _setPaperStyle(result);
+      await _setPaperStyle(result);
     }
   }
 }
@@ -1103,14 +1133,14 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
 
   @override
   Future<void> clearPage() async {
-    _page._clear();
+    await _page._clear();
     _page._snapshotImages();
   }
 
   @override
   Future<double?> setPaperStyle(PaperStyleConfig style) async {
     final stopwatch = Stopwatch()..start();
-    _page._setPaperStyle(style);
+    await _page._setPaperStyle(style);
     // Wait for the paper rebake to complete.
     while (_page._paperBaking) {
       await Future.delayed(const Duration(milliseconds: 5));

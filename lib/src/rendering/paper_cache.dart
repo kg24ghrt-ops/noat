@@ -38,8 +38,18 @@ class PaperCache {
     }
     shader.applyUniforms(style, viewport);
 
-    final width = viewport.width.toInt();
-    final height = viewport.height.toInt();
+    // Cap the render dimension so high-DPR devices don't bake excessively
+    // large images (risking OOM on low-memory devices).
+    final maxRenderDimension = 2048;
+    final dpr = ui.PlatformDispatcher.instance.views.first.devicePixelRatio
+        .clamp(1.0, 4.0);
+    final effectiveDpr = dpr.clamp(
+      1.0,
+      maxRenderDimension /
+          (viewport.width > viewport.height ? viewport.width : viewport.height),
+    );
+    final width = (viewport.width * effectiveDpr).round();
+    final height = (viewport.height * effectiveDpr).round();
     if (width <= 0 || height <= 0) {
       return;
     }
