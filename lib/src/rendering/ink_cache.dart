@@ -81,7 +81,10 @@ class InkCache {
 
     // Cap the render dimension so high-DPR devices don't bake excessively
     // large images (risking OOM on low-memory devices).
-    final effectiveDpr = effectiveRenderDpr(width.toDouble(), height.toDouble());
+    final effectiveDpr = effectiveRenderDpr(
+      width.toDouble(),
+      height.toDouble(),
+    );
     final renderWidth = (width * effectiveDpr).round();
     final renderHeight = (height * effectiveDpr).round();
     if (renderWidth <= 0 || renderHeight <= 0) {
