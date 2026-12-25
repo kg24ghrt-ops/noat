@@ -1,15 +1,19 @@
 # CHANGELOG
 
-## 1.2.0 - 2026-12-24
+## 1.3.0 - 2026-12-25
 
 ### Added
-- Unit tests for the profiling helpers (spike detection, bottleneck classification, problem detection, JSON round-trips)
-- Benchmark JSON now saved to the app documents directory via path_provider so it is retrievable on Android
+- Ink now renders with a diffuser (soft glow) via [InkPainter.diffuserSigma]
+- Share benchmark results (version, backend, spikes, problems) via the system share sheet
+- Benchmark result carries the GPU backend actually in use (gpuBackend)
+- Unit tests for the GPU backend value and the ink diffuser repaint trigger
 
 ### Changed
-- Bumped version to 1.2.0+2
+- Benchmark run no longer includes the 3-minute sustained (heat) scenario by default; cooldown between scenarios reduced (20s -> 5s) so runs are much faster
+- GPU backend reported from the OPENGLES dart-define instead of a hardcoded constant
+- Bumped version to 1.3.0+3
 
-## 1.1.0 - 2026-12-23
+## 1.2.0 - 2026-12-24
 
 ### Added
 - Perf HUD with frame timing collection and benchmark button (PERF_HUD only)

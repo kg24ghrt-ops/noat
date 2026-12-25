@@ -198,6 +198,11 @@ class BenchmarkResult {
   /// Whether the OpenGLES backend flag is set.
   final bool openglesEnabled;
 
+  /// The GPU rendering backend actually in use ('impeller', 'opengles',
+  /// 'unknown'). Derived from [openglesEnabled] but carried explicitly so the
+  /// result and its JSON record the backend rather than a bare flag.
+  final String gpuBackend;
+
   /// PERF_HUD flag state.
   final bool perfHudEnabled;
 
@@ -224,6 +229,7 @@ class BenchmarkResult {
     required this.androidVersion,
     required this.refreshRateHz,
     required this.openglesEnabled,
+    required this.gpuBackend,
     required this.perfHudEnabled,
     required this.scenarios,
     this.timeToFirstFrameMs,
@@ -240,6 +246,7 @@ class BenchmarkResult {
     'android_version': androidVersion,
     'refresh_rate_hz': refreshRateHz,
     'opengles_enabled': openglesEnabled,
+    'gpu_backend': gpuBackend,
     'perf_hud_enabled': perfHudEnabled,
     'time_to_first_frame_ms': timeToFirstFrameMs,
     'shader_load_time_ms': shaderLoadTimeMs,
@@ -259,6 +266,7 @@ class BenchmarkResult {
         androidVersion: json['android_version'] as String? ?? 'unknown',
         refreshRateHz: (json['refresh_rate_hz'] as num?)?.toDouble() ?? 0.0,
         openglesEnabled: json['opengles_enabled'] as bool? ?? false,
+        gpuBackend: json['gpu_backend'] as String? ?? 'unknown',
         perfHudEnabled: json['perf_hud_enabled'] as bool? ?? false,
         timeToFirstFrameMs: _optDouble(json['time_to_first_frame_ms']),
         shaderLoadTimeMs: _optDouble(json['shader_load_time_ms']),

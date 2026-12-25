@@ -7,6 +7,7 @@ import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../benchmark/benchmark_engine.dart';
 import '../../benchmark/benchmark_models.dart';
@@ -244,13 +245,14 @@ class _NotebookPageState extends State<NotebookPage> {
       final buildNumberRaw = const String.fromEnvironment('BUILD_NUMBER');
       final gitCommitRaw = const String.fromEnvironment('GIT_COMMIT');
       _benchmarkResult = await engine.run(
-        appVersion: appVersionRaw.isEmpty ? '1.1.0+1' : appVersionRaw,
+        appVersion: appVersionRaw.isEmpty ? '1.3.0+3' : appVersionRaw,
         buildNumber: buildNumberRaw.isEmpty ? '1' : buildNumberRaw,
         gitCommit: gitCommitRaw.isEmpty ? null : gitCommitRaw,
         deviceModel: deviceModel,
         androidVersion: androidVersion,
         refreshRateHz: _refreshRateHz,
         openglesEnabled: _openglesEnabled,
+        gpuBackend: _gpuBackend,
         perfHudEnabled: true,
         timeToFirstFrameMs: _timeToFirstFrameMs,
         shaderLoadTimeMs: _shaderLoadTimeMs,
@@ -277,14 +279,14 @@ class _NotebookPageState extends State<NotebookPage> {
     return 60.0;
   }
 
-  /// Whether the OpenGLES backend is forced (from the Android manifest
-  /// meta-data). Best-effort: not directly readable from Dart, so report the
-  /// build-time constant.
-  bool get _openglesEnabled {
-    // The io.flutter.embedding.android.ImpellerBackend meta-data is commented
-    // out in AndroidManifest.xml, so Impeller is the default on Android.
-    return false;
-  }
+  /// Whether the OpenGLES backend is forced (from the OPENGLES dart-define,
+  /// which mirrors the Android manifest ImpellerBackend meta-data).
+  /// Best-effort: not directly readable from Dart, so report the build-time
+  /// value; defaults to Impeller on Android.
+  bool get _openglesEnabled => const bool.fromEnvironment('OPENGLES');
+
+  /// The GPU rendering backend actually in use.
+  String get _gpuBackend => _openglesEnabled ? 'opengles' : 'impeller';
 
   /// Copy the benchmark result JSON to the clipboard and debugPrint it.
   void _copyResults() {
@@ -294,6 +296,40 @@ class _NotebookPageState extends State<NotebookPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Results copied to clipboard')),
       );
+    }
+  }
+
+  /// Share the benchmark results (version, backend, spikes, bottlenecks,
+  /// problems) via the system share sheet.
+  Future<void> _shareResults() async {
+    if (_benchmarkResult == null) return;
+    try {
+      final result = _benchmarkResult!;
+      final text =
+          '''noat benchmark results
+app: ${result.appVersion} +${result.buildNumber}
+backend: ${result.gpuBackend}
+device: ${result.deviceModel} · Android ${result.androidVersion}
+${result.profileReport != null ? 'profile: ${result.profileReport!.bottleneck} · ${result.profileReport!.spikes.length} spikes · ${result.profileReport!.problems.length} problems · ${result.profileReport!.jankPercent.toStringAsFixed(1)}% jank' : ''}
+
+${result.toJsonString()}''';
+      await SharePlus.instance.share(
+        ShareParams(
+          text: text,
+          subject: 'noat benchmark results ${result.appVersion}',
+        ),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Share options opened')));
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to share results: $e')));
+      }
     }
   }
 
@@ -316,7 +352,7 @@ class _NotebookPageState extends State<NotebookPage> {
     }
     final averageFrameMs = totalFrames == 0 ? 0.0 : frameSum / totalFrames;
 
-    final gpuBackend = _openglesEnabled ? 'opengles' : 'impeller';
+    final gpuBackend = _gpuBackend;
     final shader = GpuShaderProfile(
       shaderLoadTimeMs: _shaderLoadTimeMs,
       firstShaderFrameMs: _timeToFirstFrameMs,
@@ -629,6 +665,7 @@ class _NotebookPageState extends State<NotebookPage> {
                   finishing: _finishingPoints,
                   opacity: AppConstants.defaultInkOpacity,
                   repaint: _liveVersion,
+                  diffuserSigma: 2.0,
                 ),
               ),
             ),
@@ -658,6 +695,7 @@ class _NotebookPageState extends State<NotebookPage> {
               _BenchmarkResultsOverlay(
                 result: _benchmarkResult!,
                 onCopy: _copyResults,
+                onShare: _shareResults,
                 onClose: () => setState(() => _benchmarkResult = null),
               ),
             // Compare panel (PERF_HUD only).
@@ -921,11 +959,13 @@ class _BenchmarkDelegateImpl implements BenchmarkDelegate {
 class _BenchmarkResultsOverlay extends StatelessWidget {
   final BenchmarkResult result;
   final VoidCallback onCopy;
+  final VoidCallback onShare;
   final VoidCallback onClose;
 
   const _BenchmarkResultsOverlay({
     required this.result,
     required this.onCopy,
+    required this.onShare,
     required this.onClose,
   });
 
@@ -954,6 +994,11 @@ class _BenchmarkResultsOverlay extends StatelessWidget {
                     icon: const Icon(Icons.copy, color: Colors.white),
                     tooltip: 'Copy results to clipboard',
                     onPressed: onCopy,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.share, color: Colors.white),
+                    tooltip: 'Share results (version, problems)',
+                    onPressed: onShare,
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.white),

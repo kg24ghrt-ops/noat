@@ -38,11 +38,17 @@ class InkPainter extends CustomPainter {
 
   final double opacity;
 
+  /// When greater than zero, the finished ink image is drawn with a soft
+  /// blurred "diffuser" glow beneath the sharp strokes, spreading the ink
+  /// for a softer, diffused look.
+  final double diffuserSigma;
+
   InkPainter({
     this.finished,
     required this.live,
     this.finishing,
     this.opacity = 0.9,
+    this.diffuserSigma = 0.0,
     super.repaint,
   });
 
@@ -50,19 +56,28 @@ class InkPainter extends CustomPainter {
   void paint(ui.Canvas canvas, ui.Size size) {
     // Finished strokes: a single image draw, no per-stroke GPU work. The image
     // was baked at the device pixel ratio, so draw it back down to the logical
-    // viewport size.
+    // viewport size. When [diffuserSigma] is set, a blurred diffuser glow is
+    // drawn beneath the sharp ink to soften and spread the strokes.
     if (finished != null) {
-      canvas.drawImageRect(
-        finished!,
-        Rect.fromLTWH(
-          0,
-          0,
-          finished!.width.toDouble(),
-          finished!.height.toDouble(),
-        ),
-        Offset.zero & size,
-        Paint(),
+      final src = Rect.fromLTWH(
+        0,
+        0,
+        finished!.width.toDouble(),
+        finished!.height.toDouble(),
       );
+      final dst = Offset.zero & size;
+      if (diffuserSigma > 0) {
+        canvas.drawImageRect(
+          finished!,
+          src,
+          dst,
+          Paint()
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, diffuserSigma)
+            ..color = Colors.white.withValues(alpha: 0.5)
+            ..blendMode = BlendMode.srcOver,
+        );
+      }
+      canvas.drawImageRect(finished!, src, dst, Paint());
     }
 
     // Live stroke: GPU-powered via drawVertices, built incrementally.
@@ -105,5 +120,6 @@ class InkPainter extends CustomPainter {
   bool shouldRepaint(covariant InkPainter old) =>
       old.finished != finished ||
       old.finishing != finishing ||
-      old.opacity != opacity;
+      old.opacity != opacity ||
+      old.diffuserSigma != diffuserSigma;
 }

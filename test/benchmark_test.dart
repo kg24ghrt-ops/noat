@@ -142,6 +142,7 @@ void main() {
         androidVersion: '13',
         refreshRateHz: 90.0,
         openglesEnabled: false,
+        gpuBackend: 'impeller',
         perfHudEnabled: true,
         scenarios: [
           ScenarioResult(
@@ -211,6 +212,7 @@ void main() {
         androidVersion: 'unknown',
         refreshRateHz: 60.0,
         openglesEnabled: false,
+        gpuBackend: 'impeller',
         perfHudEnabled: true,
         scenarios: [],
       );
@@ -226,6 +228,30 @@ void main() {
       expect(roundTripped.timeToFirstFrameMs, isNull);
       expect(roundTripped.shaderLoadTimeMs, isNull);
       expect(roundTripped.sustained, isNull);
+      expect(roundTripped.gpuBackend, 'impeller');
+    });
+  });
+
+  group('GPU backend carried in results', () {
+    test('gpuBackend is a recognized backend value', () {
+      for (final backend in <String>['impeller', 'opengles', 'unknown']) {
+        final result = BenchmarkResult(
+          appVersion: '1.0.0',
+          buildNumber: '1',
+          deviceModel: 'test',
+          androidVersion: 'test',
+          refreshRateHz: 60.0,
+          openglesEnabled: backend == 'opengles',
+          gpuBackend: backend,
+          perfHudEnabled: false,
+          scenarios: [],
+        );
+        expect(result.gpuBackend, backend);
+        final roundTripped = BenchmarkResult.fromJson(
+          jsonDecode(result.toJsonString()) as Map<String, dynamic>,
+        );
+        expect(roundTripped.gpuBackend, backend);
+      }
     });
   });
 
