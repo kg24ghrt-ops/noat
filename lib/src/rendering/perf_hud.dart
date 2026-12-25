@@ -8,9 +8,13 @@ import 'package:flutter/scheduler.dart';
 ///
 /// Collects [FrameTiming] samples via [SchedulerBinding.addTimingsCallback]
 /// and reports average, 90th and 99th percentile build and raster times plus
-/// the worst frame. Intended for benchmarking on a real device.
+/// the worst frame and the app version. Intended for benchmarking on a real
+/// device.
 class PerfHud extends StatefulWidget {
-  const PerfHud({super.key});
+  /// The app version to display (e.g. "1.4.1+4").
+  final String appVersion;
+
+  const PerfHud({super.key, required this.appVersion});
 
   @override
   State<PerfHud> createState() => _PerfHudState();
@@ -98,6 +102,7 @@ class _PerfHudState extends State<PerfHud> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text('PERF HUD', style: _kTitleStyle),
+              Text('app: ${widget.appVersion}', style: _kTextStyle),
               Text(
                 'build/raster ms: ${buildAvg.toStringAsFixed(1)} / ${rasterAvg.toStringAsFixed(1)}',
                 style: _kTextStyle,

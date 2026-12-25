@@ -5,8 +5,6 @@ import 'package:flutter/scheduler.dart';
 
 import '../core/constants.dart';
 import '../features/notebook/document.dart';
-import 'ink_painter.dart';
-import 'ink_shader.dart';
 import 'stroke_builder.dart';
 
 /// Image-backed cache of finished ink strokes.
@@ -60,15 +58,10 @@ class InkCache {
   /// Only strokes that are not already baked into the cached image are drawn;
   /// they are composited on top of the existing image rather than redrawing
   /// every stroke again.
-  ///
-  /// When [inkShader] is provided, every stroke is baked through the same GPU
-  /// fragment shader used for live/finishing strokes (via [drawInkSegment]) so
-  /// the finished image matches the live and finishing ink exactly.
   Future<void> rebake(
     List<InkStroke> strokes, {
     required ui.Size size,
     double opacity = 0.9,
-    InkShader? inkShader,
   }) async {
     final width = size.width.toInt();
     final height = size.height.toInt();
@@ -114,7 +107,6 @@ class InkCache {
         sx,
         sy,
         opacity,
-        inkShader: inkShader,
       );
     } else {
       fresh = await _bakeFull(
@@ -124,7 +116,6 @@ class InkCache {
         sx,
         sy,
         opacity,
-        inkShader: inkShader,
       );
     }
 
@@ -151,12 +142,10 @@ class InkCache {
     int renderHeight,
     double sx,
     double sy,
-    double opacity, {
-    InkShader? inkShader,
-  }) async {
+    double opacity,
+  ) async {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
-    final viewport = Size(renderWidth.toDouble(), renderHeight.toDouble());
 
     for (final stroke in strokes) {
       if (stroke.points.length < 2) {
@@ -165,27 +154,13 @@ class InkCache {
       final scaled = stroke.points
           .map((p) => ui.Offset(p.dx * sx, p.dy * sy))
           .toList();
-      if (inkShader != null && inkShader.isReady) {
-        for (var i = 0; i < scaled.length - 1; i++) {
-          drawInkSegment(
-            canvas,
-            scaled[i],
-            scaled[i + 1],
-            width: stroke.width * sx,
-            opacity: opacity,
-            viewport: viewport,
-            shader: inkShader,
-          );
-        }
-      } else {
-        drawStroke(
-          canvas,
-          scaled,
-          width: stroke.width * sx,
-          color: AppConstants.defaultInkColor,
-          opacity: opacity,
-        );
-      }
+      drawStroke(
+        canvas,
+        scaled,
+        width: stroke.width * sx,
+        color: AppConstants.defaultInkColor,
+        opacity: opacity,
+      );
     }
 
     final picture = recorder.endRecording();
@@ -199,12 +174,10 @@ class InkCache {
     int renderHeight,
     double sx,
     double sy,
-    double opacity, {
-    InkShader? inkShader,
-  }) async {
+    double opacity,
+  ) async {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
-    final viewport = Size(renderWidth.toDouble(), renderHeight.toDouble());
 
     canvas.drawImage(base, Offset.zero, Paint());
 
@@ -215,27 +188,13 @@ class InkCache {
       final scaled = stroke.points
           .map((p) => ui.Offset(p.dx * sx, p.dy * sy))
           .toList();
-      if (inkShader != null && inkShader.isReady) {
-        for (var i = 0; i < scaled.length - 1; i++) {
-          drawInkSegment(
-            canvas,
-            scaled[i],
-            scaled[i + 1],
-            width: stroke.width * sx,
-            opacity: opacity,
-            viewport: viewport,
-            shader: inkShader,
-          );
-        }
-      } else {
-        drawStroke(
-          canvas,
-          scaled,
-          width: stroke.width * sx,
-          color: AppConstants.defaultInkColor,
-          opacity: opacity,
-        );
-      }
+      drawStroke(
+        canvas,
+        scaled,
+        width: stroke.width * sx,
+        color: AppConstants.defaultInkColor,
+        opacity: opacity,
+      );
     }
 
     final picture = recorder.endRecording();

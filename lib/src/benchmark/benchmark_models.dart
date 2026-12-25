@@ -207,8 +207,15 @@ class BenchmarkResult {
   /// PERF_HUD flag state.
   final bool perfHudEnabled;
 
-  /// Scenario results, in run order.
+  /// Scenario results, in run order (the most recent pass).
   final List<ScenarioResult> scenarios;
+
+  /// Scenario results from pass 1 (cold run), or null if only one pass ran.
+  final List<ScenarioResult>? scenariosPass1;
+
+  /// Scenario results from pass 2 (warm run after a 2-minute wait), or null if
+  /// the repeat toggle was off or the second pass hasn't run yet.
+  final List<ScenarioResult>? scenariosPass2;
 
   /// Cold start: time to first frame (ms), or null.
   final double? timeToFirstFrameMs;
@@ -233,6 +240,8 @@ class BenchmarkResult {
     required this.gpuBackend,
     required this.perfHudEnabled,
     required this.scenarios,
+    this.scenariosPass1,
+    this.scenariosPass2,
     this.timeToFirstFrameMs,
     this.shaderLoadTimeMs,
     this.sustained,
@@ -252,6 +261,8 @@ class BenchmarkResult {
     'time_to_first_frame_ms': timeToFirstFrameMs,
     'shader_load_time_ms': shaderLoadTimeMs,
     'scenarios': scenarios.map((s) => s.toJson()).toList(),
+    'scenarios_pass_1': scenariosPass1?.map((s) => s.toJson()).toList(),
+    'scenarios_pass_2': scenariosPass2?.map((s) => s.toJson()).toList(),
     'sustained': sustained?.toJson(),
     'profile_report': profileReport?.toJson(),
   };
@@ -277,6 +288,14 @@ class BenchmarkResult {
                 .map(ScenarioResult.fromJson)
                 .toList() ??
             <ScenarioResult>[],
+        scenariosPass1: (json['scenarios_pass_1'] as List?)
+            ?.cast<Map<String, dynamic>>()
+            .map(ScenarioResult.fromJson)
+            .toList(),
+        scenariosPass2: (json['scenarios_pass_2'] as List?)
+            ?.cast<Map<String, dynamic>>()
+            .map(ScenarioResult.fromJson)
+            .toList(),
         sustained: json['sustained'] == null
             ? null
             : SustainedResult.fromJson(

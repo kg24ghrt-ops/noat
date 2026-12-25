@@ -8,34 +8,66 @@ import 'benchmark_models.dart';
 import 'seeded_strokes.dart';
 
 /// On-screen instructions for a fair benchmark test.
-class BenchmarkInstructions extends StatelessWidget {
+///
+/// Dismissible and positioned so it never overlaps the HUD.
+class BenchmarkInstructions extends StatefulWidget {
   const BenchmarkInstructions({super.key});
 
   @override
+  State<BenchmarkInstructions> createState() => _BenchmarkInstructionsState();
+}
+
+class _BenchmarkInstructionsState extends State<BenchmarkInstructions> {
+  bool _dismissed = false;
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      color: Colors.black.withValues(alpha: 0.85),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Fair test instructions',
-            style: TextStyle(
-              color: Colors.yellow,
-              fontWeight: FontWeight.bold,
-              fontFamily: 'monospace',
-              fontSize: 11,
-            ),
+    if (_dismissed) return const SizedBox.shrink();
+    return Positioned(
+      bottom: 8,
+      right: 8,
+      child: GestureDetector(
+        onTap: () => setState(() => _dismissed = true),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          color: Colors.black.withValues(alpha: 0.85),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Text(
+                    'Fair test instructions',
+                    style: TextStyle(
+                      color: Colors.yellow,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                    ),
+                  ),
+                  const Spacer(),
+                  const Icon(Icons.close, color: Colors.white, size: 16),
+                ],
+              ),
+              const SizedBox(height: 6),
+              _line('Same battery level each run'),
+              _line('Battery saver OFF'),
+              _line('Screen brightness fixed'),
+              _line('No other apps running'),
+              _line('Same performance mode each time'),
+              const SizedBox(height: 6),
+              const Text(
+                'Tap to dismiss',
+                style: TextStyle(
+                  color: Colors.white54,
+                  fontFamily: 'monospace',
+                  fontSize: 9,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
-          _line('Same battery level each run'),
-          _line('Battery saver OFF'),
-          _line('Screen brightness fixed'),
-          _line('No other apps running'),
-          _line('Same performance mode each time'),
-        ],
+        ),
       ),
     );
   }
