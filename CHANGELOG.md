@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Drawings stay where they are drawn: finished ink is now painted 1:1 at the page origin instead of being scaled down to the viewport, so finished strokes no longer collapse toward the upper-left / red margin line after each stroke ends
+
 ### Changed
 - Simplified ink cache rebake logic in build() and shared the render-DPR cap between InkCache and PaperCache (no behaviour change)
 

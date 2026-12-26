@@ -50,7 +50,7 @@ class _NotebookPageState extends State<NotebookPage> {
   /// App version from the `APP_VERSION` dart-define, which CI derives from
   /// pubspec.yaml. Falls back to `_appVersionFallback` when undefined (e.g.
   /// local runs without dart-define); keep the fallback in sync with pubspec.
-  static const String _appVersionFallback = '1.5.1+6';
+  static const String _appVersionFallback = '1.5.2+7';
 
   String get _appVersion {
     final defined = const String.fromEnvironment('APP_VERSION');
