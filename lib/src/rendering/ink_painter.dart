@@ -52,12 +52,21 @@ class InkPainter extends CustomPainter {
     // was baked at the device pixel ratio, so draw it back down to the logical
     // viewport size.
     if (finished != null) {
-      // Draw the baked finished ink 1:1 at the page origin, the same way the
-      // paper is drawn. The cache is baked at the physical page size, so scaling
-      // it down to the viewport (drawImageRect to Offset.zero & size) collapsed
-      // every finished stroke toward the upper-left after it ended instead of
-      // leaving it where it was drawn.
-      canvas.drawImage(finished!, Offset.zero, Paint());
+      // The cache is baked at physical resolution (page size x effective DPR),
+      // so paint it scaled back down to the logical page. Drawn 1:1 at physical
+      // scale, every finished stroke landed shifted right and down of where it
+      // was drawn, so finished strokes jumped when a stroke ended.
+      canvas.drawImageRect(
+        finished!,
+        Rect.fromLTWH(
+          0,
+          0,
+          finished!.width.toDouble(),
+          finished!.height.toDouble(),
+        ),
+        Offset.zero & size,
+        Paint(),
+      );
     }
 
     // Live stroke: GPU-powered via drawVertices. A single drawVertices call per

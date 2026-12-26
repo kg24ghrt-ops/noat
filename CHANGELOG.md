@@ -1,12 +1,13 @@
 # CHANGELOG
 
-## Unreleased
+## 1.5.3 - 2026-12-26
 
 ### Fixed
-- Drawings stay where they are drawn: finished ink is now painted 1:1 at the page origin instead of being scaled down to the viewport, so finished strokes no longer collapse toward the upper-left / red margin line after each stroke ends
+- Finished ink stays where drawn: the baked image is painted scaled back to the logical page instead of 1:1 at physical resolution, so finished strokes no longer jump off to the right after a stroke ends
 
 ### Changed
 - Simplified ink cache rebake logic in build() and shared the render-DPR cap between InkCache and PaperCache (no behaviour change)
+- Bumped version to 1.5.3+8
 
 ## 1.5.1 - 2026-12-25
 
